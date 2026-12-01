@@ -1,0 +1,4 @@
+INFO[0000] network: updated default interface Ethernet, index 19
+TRACE[0000] close http-client
+TRACE[0000] close http-client completed (0.00s)
+FATAL[0000] start service: default outbound not found: nope

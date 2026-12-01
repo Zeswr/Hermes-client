@@ -1,0 +1,3 @@
+{"type":"vless","tag":"gRPC","server":"grpc.example.com","server_port":443,"uuid":"2b5c1c3e-6c43-4a8b-9d4f-1e2a3b4c5d6e",
+ "tls":{"enabled":true,"server_name":"grpc.example.com"},
+ "transport":{"type":"grpc","service_name":"gun"}}

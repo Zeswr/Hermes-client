@@ -1,0 +1,1 @@
+vless://2b5c1c3e-6c43-4a8b-9d4f-1e2a3b4c5d6e@ws.example.com:443?encryption=none&security=tls&sni=ws.example.com&fp=firefox&alpn=h2,http/1.1&type=ws&host=ws.example.com&path=%2Fray%3Fed%3D2048#WS

@@ -1,0 +1,223 @@
+{
+  "dns": {
+    "final": "dns-remote",
+    "rules": [
+      {
+        "rule_set": [
+          "geosite-category-ru"
+        ],
+        "server": "dns-local"
+      }
+    ],
+    "servers": [
+      {
+        "detour": "proxy-out",
+        "domain_resolver": "dns-local",
+        "server": "dns.google",
+        "server_port": 853,
+        "tag": "dns-remote",
+        "type": "tls"
+      },
+      {
+        "tag": "dns-local",
+        "type": "local"
+      }
+    ],
+    "strategy": "ipv4_only"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:65090",
+      "secret": "test-clash-secret"
+    }
+  },
+  "inbounds": [
+    {
+      "address": [
+        "172.19.0.1/30",
+        "fdfe:dcba:9876::1/126"
+      ],
+      "auto_route": true,
+      "mtu": 9000,
+      "stack": "system",
+      "strict_route": true,
+      "tag": "tun-in",
+      "type": "tun"
+    },
+    {
+      "listen": "127.0.0.1",
+      "listen_port": 65081,
+      "tag": "mixed-in",
+      "type": "mixed",
+      "users": [
+        {
+          "password": "TestSocksPw1",
+          "username": "hermes"
+        }
+      ]
+    },
+    {
+      "listen": "127.0.0.1",
+      "listen_port": 65085,
+      "tag": "ping-in",
+      "type": "mixed",
+      "users": [
+        {
+          "password": "TestSocksPw1",
+          "username": "n0"
+        },
+        {
+          "password": "TestSocksPw1",
+          "username": "n1"
+        },
+        {
+          "password": "TestSocksPw1",
+          "username": "n2"
+        }
+      ]
+    }
+  ],
+  "log": {
+    "level": "warn"
+  },
+  "outbounds": [
+    {
+      "default": "Germany",
+      "interrupt_exist_connections": true,
+      "outbounds": [
+        "auto",
+        "Germany",
+        "Netherlands",
+        "Netherlands VLESS"
+      ],
+      "tag": "proxy-out",
+      "type": "selector"
+    },
+    {
+      "interval": "5m",
+      "outbounds": [
+        "Germany",
+        "Netherlands",
+        "Netherlands VLESS"
+      ],
+      "tag": "auto",
+      "type": "urltest",
+      "url": "https://cp.cloudflare.com/generate_204"
+    },
+    {
+      "domain_resolver": "dns-local",
+      "password": "s3cret",
+      "server": "de.example.com",
+      "server_port": 443,
+      "tag": "Germany",
+      "tls": {
+        "enabled": true
+      },
+      "type": "hysteria2"
+    },
+    {
+      "domain_resolver": "dns-local",
+      "password": "login:p@ss+word",
+      "server": "nl.example.com",
+      "server_port": 443,
+      "tag": "Netherlands",
+      "tls": {
+        "enabled": true
+      },
+      "type": "hysteria2"
+    },
+    {
+      "domain_resolver": "dns-local",
+      "flow": "xtls-rprx-vision",
+      "server": "nl.example.com",
+      "server_port": 443,
+      "tag": "Netherlands VLESS",
+      "tls": {
+        "enabled": true,
+        "reality": {
+          "enabled": true,
+          "public_key": "B1HmyIXLRCTR5TAxBZtw1f45WnmPTC8quKW3i5ffB_U",
+          "short_id": "6ba85179e30d4fc2"
+        },
+        "server_name": "store.steampowered.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "type": "vless",
+      "uuid": "2b5c1c3e-6c43-4a8b-9d4f-1e2a3b4c5d6e"
+    },
+    {
+      "tag": "direct",
+      "type": "direct"
+    }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "default_domain_resolver": "dns-local",
+    "final": "proxy-out",
+    "rule_set": [
+      {
+        "download_detour": "proxy-out",
+        "format": "binary",
+        "tag": "geosite-category-ru",
+        "type": "remote",
+        "update_interval": "7d",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs"
+      },
+      {
+        "download_detour": "proxy-out",
+        "format": "binary",
+        "tag": "geoip-ru",
+        "type": "remote",
+        "update_interval": "7d",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs"
+      }
+    ],
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "action": "hijack-dns",
+        "port": 53
+      },
+      {
+        "auth_user": "n0",
+        "inbound": "ping-in",
+        "outbound": "Germany"
+      },
+      {
+        "auth_user": "n1",
+        "inbound": "ping-in",
+        "outbound": "Netherlands"
+      },
+      {
+        "auth_user": "n2",
+        "inbound": "ping-in",
+        "outbound": "Netherlands VLESS"
+      },
+      {
+        "action": "reject",
+        "inbound": "ping-in"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      },
+      {
+        "outbound": "direct",
+        "rule_set": [
+          "geosite-category-ru"
+        ]
+      },
+      {
+        "outbound": "direct",
+        "rule_set": [
+          "geoip-ru"
+        ]
+      }
+    ]
+  }
+}

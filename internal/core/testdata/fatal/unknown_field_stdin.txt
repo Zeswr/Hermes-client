@@ -1,0 +1,1 @@
+FATAL[0000] decode config at stdin: route.rules[0].outbond: json: unknown field "outbond"

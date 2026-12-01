@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hermes</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body data-file-drop-target>
+  <section class="card status">
+    <div class="card-head">
+      <span class="label" data-i18n="label.connection"></span>
+      <span id="dev" class="pill-outline" data-i18n="dev" hidden></span>
+      <span id="version" class="mono dim small"></span>
+    </div>
+    <div class="status-row">
+      <div class="status-text">
+        <div class="state-line"><span class="dot" id="dot"></span><span id="state-label" class="state-label"></span></div>
+        <div id="state-sub" class="muted"></div>
+      </div>
+    </div>
+
+    <div class="speed-line mono" id="metrics">
+      <span title="" data-i18n-title="label.download">↓ <span id="down">0</span> <span class="unit" id="down-unit"></span></span>
+      <span class="dim">·</span>
+      <span data-i18n-title="label.upload">↑ <span id="up">0</span> <span class="unit" id="up-unit"></span></span>
+    </div>
+
+    <div class="routing-row">
+      <span class="label" data-i18n="label.routing"></span>
+      <div id="quick-profiles"></div>
+    </div>
+    <div class="mono dim small" id="route-note" hidden></div>
+    <!-- at the bottom of the card, full width (as in Mullvad) -->
+    <button id="connect" class="btn-primary wide"></button>
+  </section>
+
+  <section class="banner error" id="error" hidden>
+    <div class="banner-title" id="error-title"></div>
+    <div id="error-hint" class="hint"></div>
+    <div id="error-path" class="mono small"></div>
+    <div id="error-msg" class="small"></div>
+    <details id="error-raw-box"><summary data-i18n="error.raw"></summary><pre id="error-raw"></pre></details>
+  </section>
+  <section class="banner error" id="ks-banner" hidden>
+    <div class="banner-title" id="ks-title"></div>
+    <div class="small" id="ks-text"></div>
+    <div class="banner-actions">
+      <button class="link" id="ks-reconnect" data-i18n="ks.reconnect"></button>
+      <button class="link danger" id="ks-unblock" data-i18n="ks.unblock"></button>
+    </div>
+  </section>
+  <section class="banner warn" id="update-banner" hidden>
+    <div class="banner-title" id="update-title"></div>
+    <div class="small" id="update-text"></div>
+    <div class="banner-actions" id="update-actions">
+      <button class="link" id="update-install" data-i18n="update.install"></button>
+      <button class="link" id="update-notes" data-i18n="update.notes"></button>
+      <button class="link" id="update-later" data-i18n="update.later"></button>
+    </div>
+  </section>
+  <section class="banner warn" id="warning" hidden>
+    <div id="warning-text"></div>
+    <div id="warning-detail" class="mono small dim"></div>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="servers" aria-selected="true" data-i18n="tab.servers"></button>
+    <button role="tab" data-tab="conns" data-i18n="tab.conns"></button>
+    <button role="tab" data-tab="settings" data-i18n="tab.settings"></button>
+    <button role="tab" data-tab="logs" data-i18n="tab.logs"></button>
+  </nav>
+
+  <main>
+    <!-- servers -->
+    <div class="panel" id="tab-servers">
+      <form id="import" class="import" hidden>
+        <input id="import-input" data-i18n-ph="servers.importPh" autocomplete="off" spellcheck="false">
+        <button type="submit" class="btn" data-i18n="servers.import"></button>
+        <button type="button" class="btn" id="import-file" data-i18n="servers.importFile"></button>
+        <button type="button" class="link" id="backup-load2" data-i18n="backup.load"></button>
+      </form>
+      <div class="mono dim small drop-hint" id="drop-hint" data-i18n="servers.dropHint" hidden></div>
+      <div class="list-head">
+        <span class="label" id="nodes-count"></span>
+        <span class="head-links">
+          <button class="link" id="import-toggle" data-i18n="servers.add"></button>
+          <button class="link" id="chain-add" data-i18n="chains.add"></button>
+          <button class="link" id="ping" data-i18n="servers.ping"></button>
+        </span>
+      </div>
+      <form class="chain-form card" id="chain-form" hidden>
+        <div class="label" data-i18n="chains.new"></div>
+        <div id="chain-hops"></div>
+        <button type="button" class="link" id="chain-hop-add" data-i18n="chains.addHop"></button>
+        <p class="small muted" data-i18n="chains.hint"></p>
+        <div class="row-actions">
+          <button type="submit" class="btn" data-i18n="chains.create"></button>
+          <button type="button" class="link" id="chain-cancel" data-i18n="rule.cancel"></button>
+        </div>
+      </form>
+      <div class="mono dim small" id="pending-note" data-i18n="subs.pending" hidden></div>
+      <div class="mono small pending-change" id="pending-change" hidden>
+        <span data-i18n="subs.pendingChange"></span>
+        <button class="link" id="pending-reconnect" data-i18n="subs.reconnect"></button>
+      </div>
+      <div class="subs" id="subs"></div>
+      <div class="empty muted" id="nodes-empty" data-i18n="servers.empty"></div>
+    </div>
+
+    <!-- connections -->
+    <div class="panel" id="tab-conns" hidden>
+      <div class="list-head">
+        <span class="label" id="conns-summary"></span>
+        <button class="link" id="close-all" data-i18n="conns.closeAll"></button>
+      </div>
+      <ul class="conns" id="conns"></ul>
+      <div class="empty muted" id="conns-empty" data-i18n="conns.empty"></div>
+    </div>
+
+    <!-- settings -->
+    <div class="panel" id="tab-settings" hidden>
+      <nav class="tabs set-tabs" id="set-tabs" role="tablist">
+        <button type="button" role="tab" data-v="system" aria-selected="true" data-i18n="set.tabSystem"></button>
+        <button type="button" role="tab" data-v="routing" data-i18n="tab.routing"></button>
+        <button type="button" role="tab" data-v="subs" data-i18n="set.tabSubs"></button>
+      </nav>
+      <!-- routing: profiles, then a profile, then a rule -->
+      <div id="tab-routing" hidden>
+      <div id="routing-main" class="stack">
+        <div class="section">
+          <div class="section-head">
+            <span class="label" data-i18n="set.profiles"></span>
+            <span class="head-links">
+              <button class="link" id="profile-import" data-i18n="share.import"></button>
+              <button class="link" id="profile-new" data-i18n="set.newProfile"></button>
+            </span>
+          </div>
+          <p class="muted small" data-i18n="set.profilesHint"></p>
+          <ul class="profiles" id="profiles"></ul>
+          <div class="lists-row">
+            <span class="small"><span data-i18n="lists.title"></span>: <span class="mono dim" id="lists-info"></span></span>
+            <button class="link" id="lists-update" data-i18n="lists.update"></button>
+          </div>
+          <div class="small bad-text" id="lists-error" hidden></div>
+          <div class="mono small dim in-use" id="lists-in-use" hidden></div>
+          <div class="section-head custom-head">
+            <span class="small" data-i18n="custom.title"></span>
+            <button class="link" id="custom-add" data-i18n="custom.add"></button>
+          </div>
+          <form class="custom-form" id="custom-form" hidden>
+            <input class="mono" id="custom-name" spellcheck="false" autocomplete="off">
+            <input class="mono" id="custom-url" spellcheck="false" autocomplete="off" placeholder="https://…">
+            <button type="submit" class="btn" data-i18n="custom.save"></button>
+          </form>
+          <ul class="custom-lists" id="custom-lists"></ul>
+          <p class="muted small" data-i18n="custom.hint"></p>
+          <div class="import-notes" id="import-notes" hidden>
+            <div class="section-head">
+              <span class="small" id="import-notes-title"></span>
+              <button class="link" id="import-notes-close" data-i18n="share.close"></button>
+            </div>
+            <ul class="mono small dim" id="import-notes-list"></ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- profile editor -->
+      <div id="profile-view" class="stack" hidden>
+        <div class="section-head">
+          <button class="link" id="profile-back" data-i18n="prof.back"></button>
+          <span id="profile-active" class="pill" data-i18n="set.active" hidden></span>
+          <span class="head-links">
+            <button class="link" id="profile-export" data-i18n="share.export"></button>
+            <button class="btn small" id="profile-use" data-i18n="prof.use" hidden></button>
+          </span>
+        </div>
+        <label class="field">
+          <span class="label" data-i18n="prof.name"></span>
+          <input id="p-name" autocomplete="off">
+        </label>
+        <label class="kv switch-row">
+          <span><span data-i18n="prof.remoteDNS"></span><br><span class="muted small" data-i18n="prof.remoteDNSHint"></span></span>
+          <input type="checkbox" class="switch" id="p-remote-dns">
+        </label>
+        <div class="section-head">
+          <span class="label" data-i18n="prof.rules"></span>
+          <button class="link" id="p-template" data-i18n="prof.template"></button>
+        </div>
+        <ul class="rules" id="rules"></ul>
+        <div class="empty muted" id="rules-empty" data-i18n="prof.empty"></div>
+        <div class="row-actions">
+          <button class="btn" id="rule-add" data-i18n="prof.addRule"></button>
+          <button class="link danger" id="profile-delete" data-i18n="prof.delete"></button>
+        </div>
+      </div>
+
+      <!-- rule editor -->
+      <form id="rule-editor" class="stack" hidden>
+        <div class="section-head">
+          <span class="label" id="editor-title"></span>
+          <button type="button" class="link" id="editor-cancel" data-i18n="rule.cancel"></button>
+        </div>
+        <label class="field">
+          <span class="label" data-i18n="rule.name"></span>
+          <input id="e-name" data-i18n-ph="rule.namePh" autocomplete="off">
+        </label>
+        <div class="field">
+          <span class="label" data-i18n="rule.action"></span>
+          <div class="segmented wide" id="e-action">
+            <button type="button" data-v="proxy" data-i18n="act.proxy"></button>
+            <button type="button" data-v="direct" data-i18n="act.direct"></button>
+            <button type="button" data-v="block" data-i18n="act.block"></button>
+          </div>
+        </div>
+        <p class="muted small" data-i18n="rule.logic"></p>
+        <label class="field">
+          <span><span class="label" data-i18n="rule.domains"></span> <span class="muted small" data-i18n="rule.domainsHint"></span></span>
+          <textarea id="e-domains" rows="4" spellcheck="false" data-i18n-ph="rule.domainsPh"></textarea>
+        </label>
+        <label class="field">
+          <span class="label" data-i18n="rule.ips"></span>
+          <textarea id="e-ips" rows="2" spellcheck="false" data-i18n-ph="rule.ipsPh"></textarea>
+        </label>
+        <label class="field">
+          <span><span class="label" data-i18n="rule.ports"></span> <span class="muted small" data-i18n="rule.portsHint"></span></span>
+          <input id="e-ports" spellcheck="false" placeholder="443, 6881-6889">
+        </label>
+        <label class="field">
+          <span><span class="label" data-i18n="rule.procs"></span> <span class="muted small" data-i18n="rule.procsHint"></span></span>
+          <textarea id="e-procs" rows="2" spellcheck="false" placeholder="telegram.exe&#10;C:\Apps\app.exe&#10;C:\Games\"></textarea>
+          <span class="pick-row">
+            <button type="button" class="btn small" id="pick-files" data-i18n="rule.pickFiles"></button>
+            <button type="button" class="btn small" id="pick-folder" data-i18n="rule.pickFolder"></button>
+            <span class="muted small" data-i18n="rule.folderHint"></span>
+          </span>
+        </label>
+        <div class="field">
+          <span><span class="label" data-i18n="rule.protocols"></span> <span class="muted small" data-i18n="rule.protocolsHint"></span></span>
+          <div class="chips" id="e-protocols"></div>
+        </div>
+        <label class="field">
+          <span class="label" data-i18n="rule.network"></span>
+          <select id="e-network">
+            <option value="" data-i18n="rule.netAny"></option>
+            <option value="tcp" data-i18n="rule.netTCP"></option>
+            <option value="udp" data-i18n="rule.netUDP"></option>
+          </select>
+        </label>
+        <p class="muted small" data-i18n="rule.lists"></p>
+        <div class="row-actions">
+          <button type="submit" class="btn-primary" id="editor-save" data-i18n="rule.save"></button>
+          <button type="button" class="link danger" id="editor-delete" data-i18n="rule.delete" hidden></button>
+        </div>
+      </form>
+      </div>
+      <div id="settings-subs" class="stack" hidden>
+        <div class="section card">
+          <div class="label" data-i18n="set.subUpdates"></div>
+          <label class="kv switch-row">
+            <span data-i18n="set.subAuto"></span>
+            <input type="checkbox" class="switch" id="s-sub-auto">
+          </label>
+          <div class="kv" id="s-sub-hours-row">
+            <span data-i18n="set.subEvery"></span>
+            <span class="interval">
+              <input id="s-sub-n" type="number" min="1" max="999" class="mono">
+              <select id="s-sub-unit">
+                <option value="1" data-i18n="unit.min"></option>
+                <option value="60" data-i18n="unit.hours"></option>
+                <option value="1440" data-i18n="unit.days"></option>
+              </select>
+            </span>
+          </div>
+          <label class="kv switch-row">
+            <span><span data-i18n="set.subTunnel"></span><br><span class="muted small" data-i18n="set.subTunnelHint"></span></span>
+            <input type="checkbox" class="switch" id="s-sub-tunnel">
+          </label>
+        </div>
+        <details class="section card adv">
+          <summary class="label" data-i18n="set.advanced"></summary>
+          <p class="muted small" data-i18n="set.subUAHint"></p>
+          <div class="copy-row">
+            <input id="s-sub-ua" class="mono" spellcheck="false">
+            <button class="btn" id="s-sub-ua-save" data-i18n="set.save"></button>
+          </div>
+        </details>
+      </div>
+      <div id="settings-main" class="stack">
+        <div class="section card">
+          <div class="kv">
+            <span class="label" data-i18n="set.mode"></span>
+            <div class="segmented" id="mode">
+              <button type="button" data-v="tun">TUN</button>
+              <button type="button" data-v="proxy" data-i18n="set.modeProxy"></button>
+            </div>
+          </div>
+          <p class="muted small" id="mode-hint"></p>
+          <div id="proxy-box">
+            <div class="copy-row">
+              <input id="socks-url" class="mono" readonly>
+              <button class="btn" id="copy-socks" data-i18n="set.copy"></button>
+            </div>
+            <button class="link" id="regen" data-i18n="set.newPassword"></button>
+          </div>
+        </div>
+
+        <div class="section card">
+          <div class="label" data-i18n="set.system"></div>
+          <div class="kv">
+            <span data-i18n="set.language"></span>
+            <div class="segmented" id="lang">
+              <button type="button" data-v="en">EN</button>
+              <button type="button" data-v="ru">RU</button>
+            </div>
+          </div>
+          <label class="kv switch-row">
+            <span><span data-i18n="set.autostart"></span><br><span class="muted small" data-i18n="set.autostartHint"></span></span>
+            <input type="checkbox" class="switch" id="s-autostart">
+          </label>
+          <label class="kv switch-row">
+            <span><span data-i18n="set.tz"></span><br><span class="muted small" id="s-tz-note"></span></span>
+            <input type="checkbox" class="switch" id="s-tz">
+          </label>
+          <div class="kv">
+            <span><span data-i18n="set.mtu"></span><br><span class="muted small" data-i18n="set.mtuHint"></span></span>
+            <select id="s-mtu">
+              <option value="9000">9000</option>
+              <option value="1500">1500</option>
+              <option value="1400">1400</option>
+              <option value="1280">1280</option>
+            </select>
+          </div>
+          <div class="kv">
+            <span><span data-i18n="set.vlessCore"></span><br><span class="muted small" data-i18n="set.vlessCoreHint"></span></span>
+            <select id="s-vless-core">
+              <option value="sing-box">sing-box</option>
+              <option value="xray">Xray</option>
+            </select>
+          </div>
+          <div class="kv">
+            <span><span data-i18n="set.stack"></span><br><span class="muted small" data-i18n="set.stackHint"></span></span>
+            <select id="s-stack">
+              <option value="system" data-i18n="stack.system"></option>
+              <option value="mixed" data-i18n="stack.mixed"></option>
+              <option value="gvisor" data-i18n="stack.gvisor"></option>
+            </select>
+          </div>
+        </div>
+
+        <div class="section card">
+          <div class="label" data-i18n="update.title"></div>
+          <div class="kv">
+            <span><span data-i18n="update.version"></span> <span class="mono" id="app-version"></span><br><span class="muted small" id="update-state"></span></span>
+            <button class="btn" id="update-check" data-i18n="update.check"></button>
+          </div>
+        </div>
+        <div class="section card">
+          <div class="label" data-i18n="backup.title"></div>
+          <p class="muted small" data-i18n="backup.hint"></p>
+          <div class="row-actions">
+            <button class="btn" id="backup-save" data-i18n="backup.save"></button>
+            <button class="btn" id="backup-load" data-i18n="backup.load"></button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- logs -->
+    <div class="panel" id="tab-logs" hidden>
+      <div class="list-head">
+        <span class="label" data-i18n="logs.title"></span>
+        <button class="link" id="logs-refresh" data-i18n="logs.refresh"></button>
+      </div>
+      <pre class="logs" id="logs"></pre>
+    </div>
+  </main>
+
+  <div class="toast" id="toast" hidden></div>
+  <div class="ctx-menu" id="ctx-menu" hidden></div>
+</body>
+</html>

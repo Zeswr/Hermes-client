@@ -1,0 +1,2 @@
+{"type":"vless","tag":"1.2.3.4:8080","server":"1.2.3.4","server_port":8080,"uuid":"2b5c1c3e-6c43-4a8b-9d4f-1e2a3b4c5d6e",
+ "transport":{"type":"httpupgrade","host":"h.example.com","path":"/up"}}

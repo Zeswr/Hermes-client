@@ -1,0 +1,1 @@
+FATAL[0000] decode config at C:/Users/x/AppData/Roaming/Hermes/run/config.json: inbounds[0].listen_port: json: cannot unmarshal string into Go struct field HTTPMixedInboundOptions.ListenOptions.listen_port of type uint16

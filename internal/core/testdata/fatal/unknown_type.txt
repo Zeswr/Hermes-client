@@ -1,0 +1,1 @@
+FATAL[0000] decode config at C:/Users/x/config.json: outbounds[0]: unknown outbound type: hysteria3

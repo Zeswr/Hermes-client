@@ -1,0 +1,1 @@
+[31mFATAL[0m[0000] initialize outbound[4]: decode public_key: illegal base64 data at input byte 0

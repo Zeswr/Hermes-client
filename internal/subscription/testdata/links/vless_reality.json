@@ -1,0 +1,4 @@
+{"type":"vless","tag":"Netherlands VLESS","server":"nl.example.com","server_port":443,"uuid":"2b5c1c3e-6c43-4a8b-9d4f-1e2a3b4c5d6e","flow":"xtls-rprx-vision",
+ "tls":{"enabled":true,"server_name":"store.steampowered.com",
+  "utls":{"enabled":true,"fingerprint":"chrome"},
+  "reality":{"enabled":true,"public_key":"B1HmyIXLRCTR5TAxBZtw1f45WnmPTC8quKW3i5ffB_U","short_id":"6ba85179e30d4fc2"}}}

@@ -1,0 +1,1 @@
+FATAL[0000] decode config at C:/Users/x/config.json: invalid character 'b' looking for beginning of object key string: row 1, column 2
