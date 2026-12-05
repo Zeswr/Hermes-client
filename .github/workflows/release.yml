@@ -1,0 +1,111 @@
+# Builds the release on GitHub's machines: a "vX.Y.Z" tag makes a draft
+# release with Hermes-X.Y.Z.zip (Windows), Hermes-Android-X.Y.Z.apk and
+# Hermes-TV-X.Y.Z.apk, each with a build provenance attestation:
+#
+#   gh attestation verify Hermes-Android-X.Y.Z.apk --repo Zeswr/Hermes-client
+#
+# shows it was built here from that tag. Run by hand (Actions → release →
+# Run workflow) it only builds and keeps the files as an artifact.
+#
+# The APKs are signed with the release key from the repository secrets
+# (Settings → Secrets and variables → Actions):
+#   ANDROID_KEYSTORE_BASE64    hermes-release.jks in base64
+#   ANDROID_KEYSTORE_PASSWORD  the password from hermes-release.pass
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write    # the draft release
+  id-token: write    # attestations
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      # files as in the repository (LF): the version is read with sed
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Version
+        shell: bash
+        run: |
+          v=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/version/version.go)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME, but internal/version says $v" >&2
+            exit 1
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Windows
+        shell: pwsh
+        run: ./build.ps1 -Out build/release
+
+      - name: Android SDK and gomobile
+        shell: bash
+        run: |
+          printf '%s\n' "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" > "$RUNNER_TEMP/sdk.txt"
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" --package_file="$(cygpath -w "$RUNNER_TEMP/sdk.txt")" > /dev/null
+          go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.13 github.com/sagernet/gomobile/cmd/gobind@v0.1.13
+
+      - name: Android
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          tmp=$(cygpath -u "$RUNNER_TEMP")
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$tmp/hermes-release.jks"
+            printf '%s\n' "$KEYSTORE_PASSWORD" > "$tmp/hermes-release.pass"
+          fi
+          export KEYSTORE="$tmp/hermes-release.jks" JDK17="$JAVA_HOME_17_X64" GOCACHES="$tmp/go"
+          RELEASE=1 APP=phone bash android/build.sh
+          RELEASE=1 APP=tv SKIP_GO=1 bash android/build.sh
+
+      - name: Remove the signing key
+        if: always()
+        shell: bash
+        run: rm -f "$(cygpath -u "$RUNNER_TEMP")"/hermes-release.*
+
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            build/Hermes-${{ env.VERSION }}.zip
+            android/build/Hermes-Android-${{ env.VERSION }}.apk
+            android/build/Hermes-TV-${{ env.VERSION }}.apk
+
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --title "Hermes $VERSION" --notes-file .github/release-notes.md \
+            "build/Hermes-$VERSION.zip" \
+            "android/build/Hermes-Android-$VERSION.apk" \
+            "android/build/Hermes-TV-$VERSION.apk"
+
+      # the three files side by side (the download is always one zip)
+      - name: Collect
+        if: github.ref_type != 'tag'
+        shell: bash
+        run: |
+          mkdir dist
+          cp "build/Hermes-$VERSION.zip" android/build/Hermes-{Android,TV}-$VERSION.apk dist/
+      - uses: actions/upload-artifact@v6
+        if: github.ref_type != 'tag'
+        with:
+          name: Hermes-${{ env.VERSION }}
+          path: dist/

@@ -91,7 +91,7 @@ func withUDPDNS(t *testing.T, cfg []byte) []byte {
 		t.Fatal(err)
 	}
 	for _, s := range m["dns"].(map[string]any)["servers"].([]any) {
-		if s := s.(map[string]any); s["tag"] == "dns-local" {
+		if s := s.(map[string]any); s["tag"] == "dns-local" && s["type"] == "local" {
 			s["type"], s["server"] = "udp", "1.1.1.1"
 		}
 	}

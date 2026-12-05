@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -175,6 +176,9 @@ func (s *Service) applyChange() error {
 			}
 		}
 	}
+	if s.fullSub == "" && !maps.Equal(s.runRules, s.ruleServersLocked()) {
+		restart = true // a server of a rule changed or is gone
+	}
 	switchTo := ""
 	if !restart && key != s.runSelected {
 		switchTo = tag
@@ -191,6 +195,30 @@ func (s *Service) applyChange() error {
 	}
 	s.emitStatus()
 	return nil
+}
+
+// ruleServersLocked: the servers rules of the active profile send traffic
+// through, each as it is now ("": gone, those rules block).
+func (s *Service) ruleServersLocked() map[string]string {
+	out := map[string]string{}
+	for _, r := range s.p.activeProfile().Routing().Servers() {
+		fp := ""
+		if r.Sub == chainsID {
+			for _, c := range s.p.chainViews() {
+				if c.Name == r.Tag && !c.broken() {
+					fp = string(s.p.fingerprint(chainsID, subscription.Node{Tag: c.Name}))
+				}
+			}
+		} else if sub := s.p.sub(r.Sub); sub != nil && sub.Result != nil && !sub.full() {
+			for _, n := range sub.Result.Nodes {
+				if n.Tag == r.Tag {
+					fp = string(n.Outbound)
+				}
+			}
+		}
+		out[nodeKey(r.Sub, r.Tag)] = fp
+	}
+	return out
 }
 
 // runsAllLocked: the running config has all servers of the subscription as

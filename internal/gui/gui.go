@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -63,9 +64,19 @@ func Run(o Options) error {
 		Assets:      application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Windows:     windowsOptions(o, svc),
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: o.InstanceID,
+			UniqueID:       o.InstanceID,
+			AdditionalData: map[string]string{"exe": ownExe()},
 			OnSecondInstanceLaunch: func(d application.SecondInstanceData) {
 				showWindow()
+				// another copy of Hermes (a newer build in another folder):
+				// it can't start while this one runs, say so
+				if other := d.AdditionalData["exe"]; other != "" && !strings.EqualFold(other, ownExe()) {
+					app.Logf("another Hermes was started: %s", other)
+					go InfoBox("Hermes", "Hermes is already running from\n"+ownExe()+"\n\n"+
+						"To use the copy you started ("+other+"), quit this one (tray icon > Quit) and start that one again.\n\n"+
+						"Hermes уже запущен из\n"+ownExe()+"\n\n"+
+						"Чтобы работала запущенная копия ("+other+"), закройте этот Hermes (значок в трее > Выход) и запустите ту снова.")
+				}
 				// a running Hermes keeps its own flags: say so, or the debug
 				// log the user was asked for never appears
 				if slices.Contains(d.Args, "--debug-log") && o.App.DebugLog == "" {
@@ -78,6 +89,7 @@ func Run(o Options) error {
 		},
 	})
 	cleanWebviewData(o)
+	app.Logf("gui: created")
 	api.app = wa
 
 	window = wa.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -242,6 +254,15 @@ func (tr *tray) build(label, toggle string, st app.Status, sub *app.SubView) *ap
 		}()
 	})
 	return m
+}
+
+// ownExe is this program's path ("" if unknown).
+func ownExe() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return exe
 }
 
 // webviewDir holds the WebView2 profiles. Nothing in them is worth keeping

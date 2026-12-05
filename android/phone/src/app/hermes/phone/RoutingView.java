@@ -374,10 +374,23 @@ final class RoutingView {
             t.setPadding(0, ui.dp(10), 0, ui.dp(10));
             rulesBox.addView(t);
         }
-        for (int i = 0; i < rules.length(); i++) rulesBox.addView(ruleRow(i, rules.optJSONObject(i)), ui.below(ui.dp(6)));
+        java.util.List<String[]> servers = ruleServers();
+        // hold a rule and drag it to change the order (saved with the profile)
+        DragSort sort = new DragSort(rulesBox, order -> {
+            JSONArray now = rules(), moved = new JSONArray();
+            for (String i : order) moved.put(now.opt(Integer.parseInt(i)));
+            put(profile, "rules", moved);
+            // not inside the touch that dropped it: the rows are still being drawn
+            rulesBox.postDelayed(this::drawRules, 150);
+        });
+        for (int i = 0; i < rules.length(); i++) {
+            View row = ruleRow(i, rules.optJSONObject(i), servers);
+            rulesBox.addView(row, ui.below(ui.dp(6)));
+            sort.add(row, row, String.valueOf(i), null);
+        }
     }
 
-    private View ruleRow(int i, JSONObject r) {
+    private View ruleRow(int i, JSONObject r, java.util.List<String[]> servers) {
         LinearLayout row = ui.horizontal();
         row.setPadding(ui.dp(6), ui.dp(6), ui.dp(4), ui.dp(6));
         row.setBackground(ui.pressable(ui.box(SURFACE, BORDER, 1, 10)));
@@ -397,9 +410,20 @@ final class RoutingView {
         t.addView(what);
         row.addView(t, ui.fill());
         String act = r.optString("action");
-        row.addView(ui.mono(actionName(act).toUpperCase(Locale.ROOT), 10,
-                act.equals("direct") ? GOOD : act.equals("block") ? BAD : ACCENT), ui.beside(ui.dp(6)));
-        row.addView(ui.link("↑", v -> move(i, -1)));
+        if (act.equals("server")) {
+            // the server's name; red when it is gone (the rule blocks)
+            JSONObject srv = r.optJSONObject("server");
+            String tag = srv == null ? "?" : srv.optString("tag");
+            boolean gone = serverLabel(servers, srv) == null;
+            TextView s = ui.mono(gone ? tag + " · " + L.t("блок", "blocked") : tag, 10, gone ? BAD : TEXT);
+            s.setSingleLine(true);
+            s.setEllipsize(TextUtils.TruncateAt.END);
+            s.setMaxWidth(ui.dp(170));
+            row.addView(s, ui.beside(ui.dp(6)));
+        } else {
+            row.addView(ui.mono(actionName(act).toUpperCase(Locale.ROOT), 10,
+                    act.equals("direct") ? GOOD : act.equals("block") ? BAD : ACCENT), ui.beside(ui.dp(6)));
+        }
         row.setOnClickListener(v -> editRule(i));
         return row;
     }
@@ -417,20 +441,36 @@ final class RoutingView {
     }
 
     private static String actionName(String a) {
-        return a.equals("direct") ? L.t("Напрямую", "Direct") : a.equals("block") ? L.t("Блок", "Block") : L.t("Прокси", "Proxy");
+        return a.equals("direct") ? L.t("Напрямую", "Direct") : a.equals("block") ? L.t("Блок", "Block")
+                : a.equals("server") ? L.t("Сервер", "Server") : L.t("Прокси", "Proxy");
     }
 
-    private void move(int i, int d) {
-        JSONArray rules = rules();
-        int j = i + d;
-        if (j < 0 || j >= rules.length()) return;
+    /** Servers a rule can send traffic through: sub id, tag, label; chains too. */
+    private static java.util.List<String[]> ruleServers() {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
         try {
-            Object x = rules.get(i);
-            rules.put(i, rules.get(j));
-            rules.put(j, x);
+            JSONArray subs = new JSONObject(Mobile.status()).optJSONArray("subs");
+            for (int i = 0; subs != null && i < subs.length(); i++) {
+                JSONObject sub = subs.optJSONObject(i);
+                String group = sub.optBoolean("chains") ? L.t("Цепочки", "Chains") : sub.optString("name");
+                JSONArray nodes = sub.optJSONArray("nodes");
+                for (int j = 0; nodes != null && j < nodes.length(); j++) {
+                    String tag = nodes.optJSONObject(j).optString("tag");
+                    out.add(new String[]{sub.optString("id"), tag, tag + "  ·  " + group});
+                }
+            }
         } catch (Exception ignored) {
         }
-        drawRules();
+        return out;
+    }
+
+    /** The label of a rule's server, null when it is gone. */
+    private static String serverLabel(java.util.List<String[]> servers, JSONObject srv) {
+        if (srv == null) return null;
+        for (String[] s : servers) {
+            if (s[0].equals(srv.optString("sub")) && s[1].equals(srv.optString("tag"))) return s[2];
+        }
+        return null;
     }
 
     /** A rule's dialog: name, action, domains, IPs, ports (one per line). */
@@ -451,16 +491,51 @@ final class RoutingView {
         name.setText(r.optString("name"));
         box.addView(name);
         String[] action = {r.optString("action", "direct")};
-        LinearLayout acts = ui.choices(new String[]{"direct", "proxy", "block"},
-                new String[]{actionName("direct"), actionName("proxy"), actionName("block")}, null);
+        LinearLayout acts = ui.choices(new String[]{"direct", "proxy", "block", "server"},
+                new String[]{actionName("direct"), actionName("proxy"), actionName("block"), actionName("server")}, null);
+        // the server a "server" rule sends traffic through (whichever is picked
+        // for the rest); kept as it is when gone, until another is chosen
+        java.util.List<String[]> servers = ruleServers();
+        JSONObject[] server = {r.optJSONObject("server")};
+        TextView pick = ui.link("", null);
+        Runnable showServer = () -> {
+            String label = serverLabel(servers, server[0]);
+            pick.setText(L.t("Сервер: ", "Server: ") + (label != null ? label
+                    : server[0] != null ? server[0].optString("tag") + L.t(" (нет)", " (gone)") : L.t("выбрать…", "pick…")));
+            pick.setVisibility(action[0].equals("server") ? View.VISIBLE : View.GONE);
+        };
+        pick.setOnClickListener(v -> {
+            if (servers.isEmpty()) {
+                a.toast(L.t("Сначала добавьте сервер", "Add a server first"));
+                return;
+            }
+            CharSequence[] items = new CharSequence[servers.size()];
+            for (int i = 0; i < items.length; i++) items[i] = servers.get(i)[2];
+            new AlertDialog.Builder(a).setTitle(L.t("Сервер или цепочка", "Server or chain"))
+                    .setItems(items, (d, i) -> {
+                        try {
+                            server[0] = new JSONObject().put("sub", servers.get(i)[0]).put("tag", servers.get(i)[1]);
+                        } catch (Exception ignored) {
+                        }
+                        showServer.run();
+                    }).show();
+        });
         for (int i = 0; i < acts.getChildCount(); i++) {
-            acts.getChildAt(i).setOnClickListener(v -> {
+            View btn = acts.getChildAt(i);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.leftMargin = i == 0 ? 0 : ui.dp(6);
+            btn.setLayoutParams(lp); // four in a row: equal widths
+            btn.setPadding(ui.dp(4), ui.dp(10), ui.dp(4), ui.dp(10));
+            btn.setOnClickListener(v -> {
                 action[0] = (String) v.getTag();
                 ui.mark(acts, action[0]);
+                showServer.run();
             });
         }
         ui.mark(acts, action[0]);
         box.addView(acts, ui.below(ui.dp(10)));
+        box.addView(pick, ui.below(ui.dp(6)));
+        showServer.run();
 
         EditText domains = field(box, L.t("Домены", "Domains"), "youtube.com\ngeosite:category-ru\nrf-geosite:ru-blocked\nkeyword:google\nlist:mylist", r, "domains");
         EditText ips = field(box, L.t("IP и подсети", "IPs and subnets"), "1.1.1.1\n10.0.0.0/8\ngeoip:ru\nlist:mylist", r, "ips");
@@ -470,8 +545,14 @@ final class RoutingView {
                 .setTitle(index < 0 ? L.t("Новое правило", "New rule") : L.t("Правило", "Rule"))
                 .setView(scroll)
                 .setPositiveButton("OK", (d, w) -> {
+                    if (action[0].equals("server") && server[0] == null) {
+                        a.toast(L.t("Не выбран сервер", "No server picked"));
+                        return;
+                    }
                     put(r, "name", name.getText().toString().trim());
                     put(r, "action", action[0]);
+                    if (action[0].equals("server")) put(r, "server", server[0]);
+                    else r.remove("server");
                     put(r, "domains", lines(domains));
                     put(r, "ips", lines(ips));
                     put(r, "ports", lines(ports));

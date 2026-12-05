@@ -30,6 +30,7 @@ type API struct {
 
 // ServiceStartup is called by Wails once the application is running.
 func (a *API) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	app.Logf("gui: running")
 	a.svc.SetEmitter(a.emit)
 	go a.svc.Startup(a.autostart || a.reconnect)
 	return nil
@@ -102,6 +103,7 @@ func (a *API) SetNodeOrder(subID string, tags []string) error {
 func (a *API) AddCustomList(name, link string) error { return a.svc.AddCustomList(name, link) }
 func (a *API) DeleteCustomList(name string) error    { return a.svc.DeleteCustomList(name) }
 func (a *API) SetProxyOnly(on bool) error            { return a.svc.SetProxyOnly(on) }
+func (a *API) SetDNS(remote, direct string) error    { return a.svc.SetDNS(remote, direct) }
 func (a *API) SetTimeZoneSync(on bool) error         { return a.svc.SetTimeZoneSync(on) }
 func (a *API) SetSubSettings(auto bool, minutes int, direct bool, userAgent string) error {
 	return a.svc.SetSubSettings(auto, minutes, direct, userAgent)
@@ -119,6 +121,8 @@ func (a *API) RegenerateSocksPassword() error               { return a.svc.Regen
 func (a *API) SetAutostart(enable bool) error               { return a.svc.SetAutostart(enable) }
 func (a *API) CloseConnection(id string) error              { return a.svc.CloseConnection(id) }
 func (a *API) Logs() []string                               { return a.svc.Logs() }
+func (a *API) AppLogs() []string                            { return a.svc.AppLogs() }
+func (a *API) SetLogFile(on bool) error                     { return a.svc.SetLogFile(on) }
 func (a *API) UpdateRuleSets() error                        { return a.svc.UpdateRuleSets() }
 
 func (a *API) ImportSubscription(input string) (*app.ImportResult, error) {

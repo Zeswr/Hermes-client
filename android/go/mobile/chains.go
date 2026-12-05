@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"hermes/internal/config"
 	"hermes/internal/i18n"
 	"hermes/internal/subscription"
 )
@@ -222,9 +223,11 @@ func EditChain(name, hops string) error {
 		picked := st.SelSub == chainsID && st.SelNode == name
 		st.Chains[i] = c
 		delete(delays, nodeKey(chainsID, name))
+		renamed := st.chainViews()[i].name
 		if picked {
-			st.SelNode = st.chainViews()[i].name
+			st.SelNode = renamed
 		}
+		config.RenameServer(st.Profiles, config.ServerRef{Sub: chainsID, Tag: name}, config.ServerRef{Sub: chainsID, Tag: renamed})
 		err = st.save()
 	}
 	mu.Unlock()

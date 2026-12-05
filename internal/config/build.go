@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -62,6 +63,11 @@ type Settings struct {
 	// VLESSCore: "xray" runs every VLESS server through Xray; "" (default)
 	// only those sing-box can't run
 	VLESSCore string `json:"vless_core,omitempty"`
+	// RemoteDNS resolves sites, through the server; DirectDNS resolves the
+	// servers' own addresses and sites of direct rules. The forms are in
+	// dns.go; "" = the defaults (dns.google over TLS, the system's DNS).
+	RemoteDNS string `json:"remote_dns,omitempty"`
+	DirectDNS string `json:"direct_dns,omitempty"`
 
 	// DisableTUN leaves only the local inbounds. Development builds use
 	// it so the GUI can be exercised without touching the system's routing.
@@ -75,6 +81,9 @@ type Settings struct {
 	RuleSetDir string `json:"-"`
 	// RuleSetAvailable reports downloaded rule-sets (with RuleSetDir).
 	RuleSetAvailable func(tag string) bool `json:"-"`
+	// ServerOutbound finds the outbound of a server rules send traffic
+	// through (ActionServer); "" when it is gone, and those rules block.
+	ServerOutbound func(ServerRef) string `json:"-"`
 }
 
 // AutoGroup is a urltest group over some of the servers.
@@ -139,13 +148,25 @@ func Build(s Settings, nodes []subscription.Node) ([]byte, error) {
 	if err := ValidateRouting(s.Routing); err != nil {
 		return nil, err
 	}
+	remoteDNS, err := parseDNS(s.RemoteDNS)
+	if err != nil {
+		return nil, err
+	}
+	directDNS, err := parseDNS(s.DirectDNS)
+	if err != nil {
+		return nil, err
+	}
 
 	tags := make([]string, 0, len(nodes))
 	outbounds, endpoints := []any{}, []any{}
+	plainDirect := map[string]bool{} // "servers" that are a direct outbound without options
 	for _, n := range nodes {
 		o, err := withDomainResolver(n.Outbound)
 		if err != nil {
 			return nil, i18n.E("server %s: %w", "сервер %s: %w", n.Tag, err)
+		}
+		if o["type"] == "direct" && len(o) == 2 {
+			plainDirect[n.Tag] = true
 		}
 		tags = append(tags, n.Tag)
 		if n.Type == "wireguard" { // an endpoint in sing-box, used like an outbound
@@ -175,10 +196,15 @@ func Build(s Settings, nodes []subscription.Node) ([]byte, error) {
 	outbounds = append(head, outbounds...)
 	outbounds = append(outbounds, M{"type": "direct", "tag": "direct"})
 
-	rules, dnsRule, ruleSets := compileRouting(s)
+	rules, dnsRoutes, ruleSets := compileRouting(s)
+	for i, r := range dnsRoutes {
+		if plainDirect[r.outbound] { // sing-box takes no DNS server through it
+			dnsRoutes[i].outbound = "direct"
+		}
+	}
 	cfg := M{
 		"log":       buildLog(s),
-		"dns":       buildDNS(dnsRule, s.Routing.RemoteDNSForAll, s.Xray),
+		"dns":       buildDNS(dnsRoutes, s.Routing.RemoteDNSForAll, s.Xray, remoteDNS, directDNS),
 		"inbounds":  buildInbounds(s, len(nodes)),
 		"outbounds": outbounds,
 		"route":     buildRoute(s, tags, rules, ruleSets),
@@ -205,9 +231,15 @@ func Build(s Settings, nodes []subscription.Node) ([]byte, error) {
 	return out, nil
 }
 
-// compileRouting turns enabled user rules into route rules, one DNS rule for
-// the domains of direct rules, and the rule-sets they reference.
-func compileRouting(s Settings) (rules []any, dns M, ruleSets []any) {
+// dnsRoute: the domains of one rule and the outbound their traffic takes.
+type dnsRoute struct {
+	match    M
+	outbound string
+}
+
+// compileRouting turns enabled user rules into route rules, the domains of
+// those that pick a DNS server, in order, and the rule-sets they reference.
+func compileRouting(s Settings) (rules []any, dns []dnsRoute, ruleSets []any) {
 	if !s.Routing.Enabled {
 		return nil, nil, nil
 	}
@@ -215,12 +247,11 @@ func compileRouting(s Settings) (rules []any, dns M, ruleSets []any) {
 		return s.RuleSetDir == "" || (s.RuleSetAvailable != nil && s.RuleSetAvailable(tag))
 	}
 	used := map[string]bool{}
-	dns = M{}
 	for _, r := range s.Routing.Rules {
 		if !r.Enabled {
 			continue
 		}
-		c, ok := compileRule(r, available)
+		c, ok := compileRule(r, available, s.ServerOutbound)
 		if !ok {
 			continue
 		}
@@ -228,8 +259,8 @@ func compileRouting(s Settings) (rules []any, dns M, ruleSets []any) {
 		for _, t := range asStrings(c.route["rule_set"]) {
 			used[t] = true
 		}
-		for k, v := range c.dns {
-			dns[k] = append(asStrings(dns[k]), v.([]string)...)
+		if c.dns != nil {
+			dns = append(dns, dnsRoute{c.dns, c.outbound})
 		}
 	}
 	for _, rs := range s.Routing.RuleSets() {
@@ -237,32 +268,95 @@ func compileRouting(s Settings) (rules []any, dns M, ruleSets []any) {
 			ruleSets = append(ruleSets, ruleSet(s, rs))
 		}
 	}
-	if len(dns) == 0 {
-		dns = nil
-	}
 	return rules, dns, ruleSets
 }
 
-func buildDNS(directDomains M, remoteForAll bool, x *Xray) M {
+// dnsRules sends the domains of rules to the DNS server their traffic
+// matches, in the rules' order: direct sites to the local DNS (nearby CDN
+// addresses; unless remoteForAll), sites of a server rule to the remote DNS
+// through that server (addresses near it), the rest to the remote DNS.
+// via(outbound) is the tag of the remote DNS through that outbound.
+func dnsRules(routes []dnsRoute, remoteForAll bool, via func(outbound string) string) []any {
+	type rule struct {
+		server string
+		match  M
+	}
+	var out []rule
+	for _, r := range routes {
+		server := "dns-remote"
+		switch r.outbound {
+		case "direct":
+			if !remoteForAll {
+				server = "dns-local"
+			}
+		case "proxy-out":
+		default:
+			server = via(r.outbound)
+		}
+		if n := len(out); n > 0 && out[n-1].server == server {
+			for k, v := range r.match { // the next rule to the same server: one rule
+				out[n-1].match[k] = append(asStrings(out[n-1].match[k]), v.([]string)...)
+			}
+			continue
+		}
+		out = append(out, rule{server, maps.Clone(r.match)})
+	}
+	for len(out) > 0 && out[len(out)-1].server == "dns-remote" {
+		out = out[:len(out)-1] // dns-remote is the final server anyway
+	}
+	var rules []any
+	for _, r := range out {
+		m := M{"server": r.server}
+		maps.Copy(m, r.match)
+		rules = append(rules, m)
+	}
+	return rules
+}
+
+func buildDNS(routes []dnsRoute, remoteForAll bool, x *Xray, remote, direct *dnsServer) M {
+	// through the proxy: by default DNS-over-TLS, the ISP sees no queries
+	remoteM := M{"type": "tls", "server": "dns.google", "server_port": 853}
+	if remote != nil {
+		remoteM = maps.Clone(remote.m)
+	}
+	remoteM["tag"], remoteM["detour"] = "dns-remote", "proxy-out"
+	// for proxy server domains and domains of direct rules: the system's
+	// DNS unless the user set one
+	localM := M{"type": "local"}
+	if direct != nil {
+		localM = maps.Clone(direct.m)
+	}
+	localM["tag"] = "dns-local"
+	servers := []any{remoteM, localM}
+	if remote == nil || remote.byName {
+		remoteM["domain_resolver"] = "dns-local"
+	}
+	if direct != nil && direct.byName {
+		// the user's direct DNS is a name: the system's DNS finds it
+		localM["domain_resolver"] = "dns-system"
+		servers = append(servers, M{"tag": "dns-system", "type": "local"})
+	}
+	// the remote DNS through each server rules send sites through
+	viaTags := map[string]string{}
+	via := func(outbound string) string {
+		if t, ok := viaTags[outbound]; ok {
+			return t
+		}
+		t := fmt.Sprintf("dns-via-%d", len(viaTags)+1)
+		viaTags[outbound] = t
+		m := maps.Clone(remoteM)
+		m["tag"], m["detour"] = t, outbound
+		servers = append(servers, m)
+		return t
+	}
+	rules := dnsRules(routes, remoteForAll, via)
 	dns := M{
-		"servers": []any{
-			// DNS-over-TLS through the proxy: the ISP sees no queries.
-			M{"tag": "dns-remote", "type": "tls", "server": "dns.google", "server_port": 853,
-				"detour": "proxy-out", "domain_resolver": "dns-local"},
-			// Only for proxy server domains and domains of direct rules.
-			M{"tag": "dns-local", "type": "local"},
-		},
+		"servers":  servers,
 		"final":    "dns-remote",
 		"strategy": "ipv4_only",
 	}
-	if directDomains != nil && !remoteForAll {
-		// Sites that go direct anyway: resolving them locally gives nearby
-		// CDN addresses instead of ones near the proxy.
-		rule := M{"server": "dns-local"}
-		for k, v := range directDomains {
-			rule[k] = v
-		}
-		dns["rules"] = []any{rule}
+	if len(rules) > 0 {
+		dns["rules"] = rules
 	}
 	if x != nil {
 		if hosts := x.hosts(); len(hosts) > 0 {

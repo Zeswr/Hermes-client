@@ -127,10 +127,26 @@ func withLog(cfg []byte) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// xrayWantedLocked: the server at key goes through Xray: one Xray runs,
-// "auto" of a subscription that has such servers, or a chain with one. Xray runs only then; the core's config is the same either
-// way (its outbounds to Xray find the port closed). mu is held.
+// xrayWantedLocked: the server at key, or one a rule sends traffic
+// through, goes through Xray. Xray runs only then; the core's config is the
+// same either way (its outbounds to Xray find the port closed). mu is held.
 func xrayWantedLocked(b *built, key string) bool {
+	if xrayServesLocked(b, key) {
+		return true
+	}
+	if b != nil {
+		for k, fp := range b.rules { // a server rules send traffic through
+			if fp != "" && xrayServesLocked(b, k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// xrayServesLocked: the server at key goes through Xray: one Xray runs,
+// "auto" of a subscription that has such servers, or a chain with one.
+func xrayServesLocked(b *built, key string) bool {
 	if b == nil || b.xray == nil {
 		return false
 	}

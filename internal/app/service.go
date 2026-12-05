@@ -74,6 +74,7 @@ type Service struct {
 	runTags      map[string]string
 	fullSub      string
 	runOutbounds map[string][]byte // nodeKey -> outbound as in the subscription
+	runRules     map[string]string // servers of rules (ruleServersLocked) as built
 	runFull      []byte            // the complete config when fullSub runs
 	runSelected  string            // nodeKey the core's selector points at
 	autoNow      string            // server "Auto" uses now (watchAuto)
@@ -95,6 +96,9 @@ type Service struct {
 	runXray *config.Xray // what the config built last needs
 	// a newer Hermes on GitHub (update.go)
 	upd updState
+	// connMu lets one connection attempt run at a time: an automatic retry
+	// and the user's Reconnect must not start the core side by side
+	connMu sync.Mutex
 }
 
 func New(opts Options) (*Service, error) {
@@ -109,6 +113,7 @@ func New(opts Options) (*Service, error) {
 		return nil, i18n.E("could not read settings: %w", "не удалось прочитать настройки: %w", err)
 	}
 	s.p = p
+	SetLogFile(p.LogFile)
 
 	// cache.db of earlier versions: the core no longer keeps one
 	_ = os.Remove(filepath.Join(opts.DataDir, "run", "cache.db"))
@@ -134,7 +139,9 @@ func (s *Service) SetEmitter(emit func(name string, data any)) {
 // Startup probes the core and refreshes a stale subscription. With
 // autostart it reconnects if the client was connected when it last ran.
 func (s *Service) Startup(autostart bool) {
+	t0 := time.Now()
 	bin, err := core.ProbeBinary(context.Background(), s.opts.Binary, core.PinnedSHA256)
+	Logf("startup: core checked in %s (err: %v)", since(t0), err)
 	auto := autostartEnabled()
 	if auto && s.opts.ManageAutostart {
 		if exe, err := os.Executable(); err == nil && !autostartCurrent(exe) {
@@ -172,6 +179,7 @@ func (s *Service) Startup(autostart bool) {
 		// connect first: right after logon the network may not be up, and
 		// the kill switch left from the last session blocks direct access
 		if reconnect {
+			Logf("startup: reconnecting (was connected)")
 			_ = s.Connect()
 		} else {
 			_ = s.restoreTimeZone() // left changed by a crash
@@ -220,6 +228,7 @@ func (s *Service) fetch(ctx context.Context, link string) (*subscription.Fetched
 // Shutdown (Quit) stops the core and lifts the kill switch: quitting is a
 // deliberate disconnect. WasConnected stays for the next autostart.
 func (s *Service) Shutdown() {
+	Logf("quit")
 	s.cancelRetry()
 	s.stopTraffic()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -234,6 +243,7 @@ func (s *Service) Shutdown() {
 // killed, the kill switch and the time zone put back within its few seconds.
 // WasConnected stays, so the next logon connects again.
 func (s *Service) ShutdownNow() {
+	Logf("quit: Windows is shutting down")
 	s.cancelRetry()
 	s.stopTraffic()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -305,6 +315,11 @@ type SettingsView struct {
 	ProxyOnly bool   `json:"proxy_only"`
 	TZNow     string `json:"tz_now,omitempty"`
 	TZErr     string `json:"tz_err,omitempty"`
+	// LogFile: the journal goes to data\hermes.log too
+	LogFile bool `json:"log_file"`
+	// DNS servers the user set ("" = the defaults)
+	RemoteDNS string `json:"remote_dns"`
+	DirectDNS string `json:"direct_dns"`
 }
 
 type Status struct {
@@ -371,7 +386,8 @@ func (s *Service) Status() Status {
 			SubAutoUpdate: s.p.SubSettings.Auto(), SubMinutes: int(s.p.SubSettings.Interval() / time.Minute),
 			SubDirect:    s.p.SubSettings.Direct,
 			SubUserAgent: s.p.SubSettings.UserAgent, SubDefaultUA: subscription.UserAgent,
-			TZSync: s.p.TZSync, TZNow: s.tzNow, TZErr: s.tzLastErr, ProxyOnly: s.p.ProxyOnly},
+			TZSync: s.p.TZSync, TZNow: s.tzNow, TZErr: s.tzLastErr, ProxyOnly: s.p.ProxyOnly,
+			LogFile: s.p.LogFile, RemoteDNS: s.p.Settings.RemoteDNS, DirectDNS: s.p.Settings.DirectDNS},
 		Profiles:      cloneProfiles(s.p.Profiles),
 		ActiveProfile: s.p.activeProfile().ID,
 		Language:      s.p.Language,
@@ -485,6 +501,9 @@ func (s *Service) emitStatus() {
 }
 
 func (s *Service) onCoreState(state core.State, err error) {
+	if err != nil {
+		Logf("core: %s: %v", state, err)
+	}
 	if state == core.StateFailed || state == core.StateStopped {
 		s.stopTraffic()
 	}
@@ -554,7 +573,7 @@ func (s *Service) buildLocked() (cfg []byte, clashAddr, secret, group string, er
 		}
 		addr, sec := clashFromConfig(full)
 		s.fullSub, s.runKeys, s.runTags, s.runOutbounds = sub.ID, nil, nil, nil
-		s.runXray = nil
+		s.runXray, s.runRules = nil, nil
 		s.runSelected = nodeKey(sub.ID, tag)
 		s.runFull = sub.Result.FullConfig // as stored: compared on refresh
 		return full, addr, sec, "", nil
@@ -583,6 +602,7 @@ func (s *Service) buildLocked() (cfg []byte, clashAddr, secret, group string, er
 	c.AutoGroups = groups
 	c.Selected = tags[nodeKey(sub.ID, tag)]
 	s.runSelected = nodeKey(sub.ID, tag)
+	c.ServerOutbound = func(r config.ServerRef) string { return tags[nodeKey(r.Sub, r.Tag)] }
 	// Rules whose lists aren't downloaded yet are left out; afterConnect
 	// fetches them through the running core and reconnects.
 	dir := s.ruleSetDir()
@@ -599,6 +619,7 @@ func (s *Service) buildLocked() (cfg []byte, clashAddr, secret, group string, er
 		return nil, "", "", "", err
 	}
 	s.fullSub, s.runKeys, s.runTags, s.runFull = "", keys, tags, nil
+	s.runRules = s.ruleServersLocked()
 	s.runOutbounds = map[string][]byte{}
 	for _, x := range s.p.Subs {
 		if x.Result != nil && !x.full() {
@@ -642,6 +663,22 @@ func (s *Service) Connect() error {
 }
 
 func (s *Service) connect() error {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.running() {
+		return nil // an attempt that waited found the core running
+	}
+	t0 := time.Now()
+	err := s.connectLocked()
+	if err != nil {
+		Logf("connect: failed after %s: %v", since(t0), err)
+	} else {
+		Logf("connect: running after %s", since(t0))
+	}
+	return err
+}
+
+func (s *Service) connectLocked() error {
 	s.mu.Lock()
 	if s.binErr != nil {
 		err := s.binErr
@@ -719,6 +756,7 @@ func (s *Service) connect() error {
 }
 
 func (s *Service) Disconnect() error {
+	Logf("disconnect")
 	s.cancelRetry()
 	s.stopTraffic()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1420,6 +1458,20 @@ func (s *Service) CloseConnection(id string) error {
 	return c.CloseConnection(context.Background(), id)
 }
 
+// AppLogs is Hermes' own journal (LogLines).
+func (s *Service) AppLogs() []string { return LogLines() }
+
+// SetLogFile turns writing the journal to data\hermes.log on or off.
+func (s *Service) SetLogFile(on bool) error {
+	s.mu.Lock()
+	s.p.LogFile = on
+	err := s.st.save(s.p)
+	s.mu.Unlock()
+	SetLogFile(on)
+	s.emitStatus()
+	return err
+}
+
 func (s *Service) Logs() []string { return append(s.mgr.Logs(500), s.xray.lines()...) }
 
 func errNoSubscription() error {
@@ -1440,6 +1492,7 @@ func (s *Service) scheduleRetry() {
 	}
 	d := retryDelays[min(s.retryAttempt, len(retryDelays)-1)]
 	s.retryAttempt++
+	Logf("retry: attempt %d in %s", s.retryAttempt, d)
 	s.retryAt = time.Now().Add(d)
 	s.retryTimer = time.AfterFunc(d, func() {
 		s.mu.Lock()

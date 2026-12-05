@@ -719,12 +719,22 @@ function showView(v) {
   $("routing-main").hidden = v !== "main";
   $("profile-view").hidden = v !== "profile";
   $("rule-editor").hidden = v !== "rule";
+  if (v === "profile" && status && currentProfile()) renderProfile(status); // a rule just saved
   $("tab-settings").parentElement.scrollTop = 0;
 }
 
-const currentProfile = () => status.profiles.find((p) => p.id === profileID);
+const savedProfile = () => status.profiles.find((p) => p.id === profileID);
+// The open profile is edited as a copy (draft): the core restarts only when
+// it is saved, not on each moved or switched rule.
+let draft = null;
+let draftDirty = false;
+const currentProfile = () => (savedProfile() ? draft : null);
 
 function renderSettings(st) {
+  // the DNS fields show what is saved, unless the user is typing there
+  for (const [id, v] of [["dns-remote", st.settings.remote_dns], ["dns-direct", st.settings.direct_dns]]) {
+    if (document.activeElement !== $(id)) $(id).value = v || "";
+  }
   $("socks-url").value = st.socks_url;
   const proxyOnly = !!st.settings.proxy_only;
   for (const b of $("mode").children) b.classList.toggle("on", (b.dataset.v === "proxy") === proxyOnly);
@@ -736,6 +746,7 @@ function renderSettings(st) {
   $("s-vless-core").value = st.settings.vless_core;
   const set = st.settings;
   $("s-tz").checked = set.tz_sync;
+  $("logs-file").checked = set.log_file;
   $("s-tz-note").textContent = set.tz_err || (set.tz_now ? `${t("set.tzNow")}: ${set.tz_now}` : t("set.tzHint"));
   $("s-tz-note").classList.toggle("bad", !!set.tz_err);
   $("s-sub-auto").checked = set.sub_auto_update;
@@ -832,12 +843,18 @@ $("custom-form").onsubmit = async (ev) => {
 };
 $("lists-update").onclick = () => act(() => api("UpdateRuleSets"), "lists.done");
 
-// settings: System | Subscriptions
+$("tab-dns").onsubmit = (ev) => {
+  ev.preventDefault();
+  act(() => api("SetDNS", $("dns-remote").value, $("dns-direct").value), "toast.dns");
+};
+
+// settings: System | DNS | Routing | Subscriptions
 $("set-tabs").onclick = (ev) => {
   const v = ev.target.dataset?.v;
   if (!v) return;
   for (const b of $("set-tabs").children) b.setAttribute("aria-selected", b.dataset.v === v);
   $("settings-main").hidden = v !== "system";
+  $("tab-dns").hidden = v !== "dns";
   $("tab-routing").hidden = v !== "routing";
   $("settings-subs").hidden = v !== "subs";
 };
@@ -930,34 +947,70 @@ $("s-autostart").onchange = (ev) =>
 
 function openProfile(id) {
   profileID = id;
+  resetDraft();
   renderProfile(status);
   showView("profile");
 }
 
 $("profile-new").onclick = async () => {
   const id = await act(() => api("SaveProfile", { id: "", name: t("prof.newName"), rules: [] }));
-  if (typeof id === "string") openProfile(id);
+  if (typeof id !== "string") return;
+  render(await api("Status")); // the new profile is in it
+  openProfile(id);
 };
-$("profile-back").onclick = () => showView("main");
+$("profile-back").onclick = () => {
+  if (!draftDirty) return showView("main");
+  confirmClick($("profile-back"), () => {
+    resetDraft(); // the changes are dropped
+    showView("main");
+  });
+};
 
-// saveProfile applies a change to a copy of the open profile and sends it.
-// Saves run one at a time, each on the state left by the previous one:
-// a rename followed quickly by a rule edit must not overwrite the name.
-let saveQueue = Promise.resolve();
-function saveProfile(change, okKey) {
-  const run = async () => {
-    const p = structuredClone(currentProfile());
-    change(p);
-    const ok = await act(() => api("SaveProfile", p), okKey);
-    render(await api("Status")); // fresh state for the next save (or a rollback)
-    return ok;
-  };
-  const result = saveQueue.then(run);
-  saveQueue = result.catch(() => {});
-  return result;
+function resetDraft() {
+  draft = structuredClone(savedProfile());
+  draftDirty = false;
 }
 
-const ACTIONS = { proxy: "act.proxy", direct: "act.direct", block: "act.block" };
+// saveProfile applies a change to the draft; "Save" sends it.
+function saveProfile(change) {
+  change(draft);
+  draftDirty = true;
+  renderProfile(status);
+  return true;
+}
+
+async function saveDraft() {
+  $("profile-save").disabled = true;
+  const ok = await act(() => api("SaveProfile", draft), "toast.profileSaved");
+  $("profile-save").disabled = false;
+  if (ok) {
+    status = await api("Status");
+    resetDraft();
+    render(status);
+  }
+  return ok;
+}
+$("profile-save").onclick = saveDraft;
+
+const ACTIONS = { proxy: "act.proxy", direct: "act.direct", block: "act.block", server: "act.server" };
+
+// Servers a rule can send traffic through: every server of the
+// subscriptions the template takes, and the chains.
+function ruleServers(st) {
+  const out = [];
+  for (const sub of st.subs) {
+    if (sub.kind === "full-config") continue;
+    const group = sub.chain ? t("chains.title") : sub.manual ? t("subs.manual") : sub.name;
+    for (const n of sub.nodes) {
+      if (n.broken) continue;
+      out.push({ sub: sub.id, tag: n.tag, label: `${group} · ${n.tag}` });
+    }
+  }
+  return out;
+}
+
+// serverOf: the rule's server as listed, or null when it is gone.
+const serverOf = (st, r) => r.server && ruleServers(st).find((s) => s.sub === r.server.sub && s.tag === r.server.tag);
 
 function ruleSummary(r) {
   const parts = [];
@@ -979,8 +1032,11 @@ const ruleLists = (r) =>
     .map((v) => v.replace(":", "-"));
 
 function renderProfile(st) {
+  if (dragging) return; // redrawn on drop
   const p = currentProfile();
   const active = p.id === st.active_profile;
+  $("profile-save").hidden = !draftDirty;
+  $("profile-unsaved").hidden = !draftDirty;
   if (document.activeElement !== $("p-name")) $("p-name").value = p.name;
   $("p-remote-dns").checked = p.remote_dns_for_all;
   $("profile-active").hidden = !active;
@@ -990,11 +1046,24 @@ function renderProfile(st) {
   list.replaceChildren();
   p.rules.forEach((rule, i) => {
     const li = el("li", "rule" + (rule.enabled ? "" : " disabled"));
+    li.dataset.id = String(i);
+    li.title = t("prof.drag");
     const num = el("span", "num", String(i + 1).padStart(2, "0"));
 
     const body = el("div", "rule-body");
     const head = el("div", "rule-head");
-    head.append(el("span", "rule-name", rule.name || t("rule.noName")), el("span", "action " + rule.action, t(ACTIONS[rule.action])));
+    head.append(el("span", "rule-name", rule.name || t("rule.noName")));
+    if (rule.action === "server") {
+      const tag = el("span", "action server", rule.server?.tag || "?");
+      if (!serverOf(st, rule)) {
+        tag.classList.add("gone");
+        tag.textContent = `${rule.server?.tag || "?"} · ${t("rule.serverGone")}`;
+      }
+      tag.title = tag.textContent;
+      head.append(tag);
+    } else {
+      head.append(el("span", "action " + rule.action, t(ACTIONS[rule.action])));
+    }
     const missing = ruleLists(rule).some((tag) => st.missing_lists.includes(tag));
     if (active && missing && st.state === "running") head.append(el("span", "pill-outline", t("prof.listsMissing")));
     body.append(head, el("div", "rule-sum", ruleSummary(rule)));
@@ -1006,28 +1075,24 @@ function renderProfile(st) {
     toggle.checked = rule.enabled;
     toggle.title = t(rule.enabled ? "prof.ruleOff" : "prof.ruleOn");
     toggle.onchange = () => saveProfile((pp) => (pp.rules[i].enabled = toggle.checked));
-    const up = el("button", "icon", "↑");
-    up.title = t("prof.up");
-    up.disabled = i === 0;
-    up.onclick = () => saveProfile((pp) => pp.rules.splice(i - 1, 0, pp.rules.splice(i, 1)[0]));
-    const down = el("button", "icon", "↓");
-    down.title = t("prof.down");
-    down.disabled = i === p.rules.length - 1;
-    down.onclick = () => saveProfile((pp) => pp.rules.splice(i + 1, 0, pp.rules.splice(i, 1)[0]));
-    tools.append(toggle, up, down);
+    tools.append(toggle);
 
     li.append(num, body, tools);
     list.append(li);
   });
   $("rules-empty").hidden = p.rules.length > 0;
 }
+sortable($("rules"), "li.rule", (order) => saveProfile((p) => (p.rules = order.map((i) => p.rules[+i]))));
 
 $("p-name").onchange = () => {
   const name = $("p-name").value.trim();
-  if (name && name !== currentProfile().name) saveProfile((p) => (p.name = name), "toast.profileSaved");
+  if (name && name !== currentProfile().name) saveProfile((p) => (p.name = name));
 };
 $("p-remote-dns").onchange = (ev) => saveProfile((p) => (p.remote_dns_for_all = ev.target.checked));
-$("profile-use").onclick = () => act(() => api("SetActiveProfile", profileID));
+$("profile-use").onclick = async () => {
+  if (draftDirty && !(await saveDraft())) return;
+  act(() => api("SetActiveProfile", profileID));
+};
 $("profile-delete").onclick = () =>
   confirmClick($("profile-delete"), async () => {
     if (await act(() => api("DeleteProfile", profileID), "toast.profileDeleted")) showView("main");
@@ -1038,7 +1103,7 @@ $("p-template").onclick = async () => {
   saveProfile((p) => {
     p.rules = [...p.rules, ...tpl.rules];
     p.remote_dns_for_all = tpl.remote_dns_for_all;
-  }, "toast.profileSaved");
+  });
 };
 $("rule-add").onclick = () => openRule(-1);
 
@@ -1148,6 +1213,17 @@ for (const p of PROTOCOLS) {
 function setAction(v) {
   for (const b of $("e-action").children) b.classList.toggle("on", b.dataset.v === v);
   $("e-action").dataset.value = v;
+  $("e-server-field").hidden = v !== "server";
+}
+
+// fillServers lists the servers in the editor, the rule's own first if it
+// is gone (so saving keeps it).
+function fillServers(r) {
+  const list = ruleServers(status).map((s) => ({ ...s, value: JSON.stringify({ sub: s.sub, tag: s.tag }) }));
+  const cur = r.server ? JSON.stringify({ sub: r.server.sub, tag: r.server.tag }) : "";
+  if (cur && !list.some((s) => s.value === cur)) list.unshift({ value: cur, label: `${r.server.tag} ${t("rule.serverGoneOpt")}` });
+  $("e-server").replaceChildren(...list.map((s) => Object.assign(el("option", "", s.label), { value: s.value })));
+  if (cur) $("e-server").value = cur;
 }
 for (const b of $("e-action").children) b.onclick = () => setAction(b.dataset.v);
 
@@ -1156,6 +1232,7 @@ function openRule(i) {
   const r = i >= 0 ? currentProfile().rules[i] : { name: "", enabled: true, action: "direct" };
   $("editor-title").textContent = t(i >= 0 ? "rule.edit" : "rule.new");
   $("e-name").value = r.name || "";
+  fillServers(r);
   setAction(r.action);
   $("e-domains").value = (r.domains || []).join("\n");
   $("e-ips").value = (r.ips || []).join("\n");
@@ -1195,15 +1272,18 @@ $("rule-editor").onsubmit = async (ev) => {
     protocols: [...$("e-protocols").querySelectorAll("input:checked")].map((c) => c.value),
     network: $("e-network").value,
   };
-  $("editor-save").disabled = true;
-  const ok = await saveProfile((p) => (i >= 0 ? (p.rules[i] = rule) : p.rules.push(rule)), "toast.ruleSaved");
-  $("editor-save").disabled = false;
-  if (ok) showView("profile");
+  if (rule.action === "server") {
+    if (!$("e-server").value) return toast(t("rule.noServer"), true);
+    rule.server = JSON.parse($("e-server").value);
+  }
+  saveProfile((p) => (i >= 0 ? (p.rules[i] = rule) : p.rules.push(rule)));
+  showView("profile");
 };
 
 $("editor-delete").onclick = async () => {
   const i = ruleIndex;
-  if (await saveProfile((p) => p.rules.splice(i, 1), "toast.ruleDeleted")) showView("profile");
+  saveProfile((p) => p.rules.splice(i, 1));
+  showView("profile");
 };
 
 // ---------- tabs ----------
@@ -1220,7 +1300,7 @@ for (const tab of document.querySelectorAll("[data-tab]")) {
       loadConns();
       connsTimer = setInterval(loadConns, 2000);
     }
-    if (tab.dataset.tab === "logs") loadLogs();
+    if (tab.dataset.tab === "logs") { loadLogs(); loadAppLogs(); }
   };
 }
 
@@ -1262,7 +1342,14 @@ async function loadLogs() {
   const l = await act(() => api("Logs"));
   $("logs").textContent = l?.length ? l.join("\n") : t("logs.empty");
 }
-$("logs-refresh").onclick = loadLogs;
+async function loadAppLogs() {
+  const l = await act(() => api("AppLogs"));
+  $("app-logs").textContent = l?.length ? l.join("\n") : "";
+}
+$("logs-refresh").onclick = () => { loadLogs(); loadAppLogs(); };
+$("logs-file").onchange = async (ev) => {
+  if (!(await act(() => api("SetLogFile", ev.target.checked)))) render(await api("Status"));
+};
 
 // ---------- start ----------
 

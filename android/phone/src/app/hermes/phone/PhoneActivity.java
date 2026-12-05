@@ -165,7 +165,7 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
             refresh();
         });
         root.addView(routeNav, root.indexOfChild(nav), new LinearLayout.LayoutParams(-1, -2));
-        subnav = settings.tabBar(); // System | Subscriptions, above the bottom bar
+        subnav = settings.tabBar(); // System | DNS | Subscriptions, above the bottom bar
         root.addView(subnav, root.indexOfChild(nav), new LinearLayout.LayoutParams(-1, -2));
         show(0);
 
@@ -236,7 +236,9 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
     }
 
     void toast(String s) {
-        main.post(() -> Toast.makeText(this, s, Toast.LENGTH_SHORT).show());
+        // Go's errors start in lower case
+        String t = s == null || s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
+        main.post(() -> Toast.makeText(this, t, Toast.LENGTH_SHORT).show());
     }
 
     /** Runs a Go call in the background; errors go to a toast. */

@@ -123,9 +123,27 @@
     <div class="panel" id="tab-settings" hidden>
       <nav class="tabs set-tabs" id="set-tabs" role="tablist">
         <button type="button" role="tab" data-v="system" aria-selected="true" data-i18n="set.tabSystem"></button>
+        <button type="button" role="tab" data-v="dns">DNS</button>
         <button type="button" role="tab" data-v="routing" data-i18n="tab.routing"></button>
         <button type="button" role="tab" data-v="subs" data-i18n="set.tabSubs"></button>
       </nav>
+      <!-- DNS: the servers for sites and for the servers' own addresses -->
+      <form id="tab-dns" class="stack" hidden>
+        <div class="section card">
+          <div class="label" data-i18n="dns.remote"></div>
+          <p class="muted small" data-i18n="dns.remoteHint"></p>
+          <input id="dns-remote" class="mono" spellcheck="false" autocomplete="off" data-i18n-ph="dns.remotePh">
+        </div>
+        <div class="section card">
+          <div class="label" data-i18n="dns.direct"></div>
+          <p class="muted small" data-i18n="dns.directHint"></p>
+          <input id="dns-direct" class="mono" spellcheck="false" autocomplete="off" data-i18n-ph="dns.directPh">
+        </div>
+        <p class="muted small" data-i18n="dns.formats"></p>
+        <div class="row-actions">
+          <button type="submit" class="btn" data-i18n="set.save"></button>
+        </div>
+      </form>
       <!-- routing: profiles, then a profile, then a rule -->
       <div id="tab-routing" hidden>
       <div id="routing-main" class="stack">
@@ -174,8 +192,10 @@
           <span class="head-links">
             <button class="link" id="profile-export" data-i18n="share.export"></button>
             <button class="btn small" id="profile-use" data-i18n="prof.use" hidden></button>
+            <button class="btn small save" id="profile-save" data-i18n="prof.save" hidden></button>
           </span>
         </div>
+        <div class="muted small" id="profile-unsaved" data-i18n="prof.unsaved" hidden></div>
         <label class="field">
           <span class="label" data-i18n="prof.name"></span>
           <input id="p-name" autocomplete="off">
@@ -212,8 +232,13 @@
             <button type="button" data-v="proxy" data-i18n="act.proxy"></button>
             <button type="button" data-v="direct" data-i18n="act.direct"></button>
             <button type="button" data-v="block" data-i18n="act.block"></button>
+            <button type="button" data-v="server" data-i18n="act.server"></button>
           </div>
         </div>
+        <label class="field" id="e-server-field" hidden>
+          <span><span class="label" data-i18n="rule.server"></span> <span class="muted small" data-i18n="rule.serverHint"></span></span>
+          <select id="e-server"></select>
+        </label>
         <p class="muted small" data-i18n="rule.logic"></p>
         <label class="field">
           <span><span class="label" data-i18n="rule.domains"></span> <span class="muted small" data-i18n="rule.domainsHint"></span></span>
@@ -375,6 +400,14 @@
         <button class="link" id="logs-refresh" data-i18n="logs.refresh"></button>
       </div>
       <pre class="logs" id="logs"></pre>
+      <div class="list-head">
+        <span class="label" data-i18n="logs.app"></span>
+      </div>
+      <label class="kv switch-row">
+        <span><span data-i18n="logs.file"></span><br><span class="muted small" data-i18n="logs.fileHint"></span></span>
+        <input type="checkbox" class="switch" id="logs-file">
+      </label>
+      <pre class="logs" id="app-logs"></pre>
     </div>
   </main>
 

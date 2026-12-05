@@ -23,6 +23,8 @@ func main() {
 		gui.ErrorBox("Hermes dev", err.Error())
 		os.Exit(1)
 	}
+	app.OpenLog(filepath.Join(dataDir, "Hermes-dev"))
+	app.Logf("start: Hermes dev, args %q", os.Args[1:])
 	err = gui.Run(gui.Options{
 		App: app.Options{
 			DataDir:    filepath.Join(dataDir, "Hermes-dev"),

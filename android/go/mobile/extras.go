@@ -70,6 +70,9 @@ type backup struct {
 	SubSettings *subscription.Settings `json:"sub_settings,omitempty"`
 	CustomLists []config.CustomList    `json:"custom_lists,omitempty"`
 	GroupOrder  []string               `json:"group_order,omitempty"`
+	// DNS servers (nil in older files: the current ones stay)
+	RemoteDNS *string `json:"remote_dns,omitempty"`
+	DirectDNS *string `json:"direct_dns,omitempty"`
 }
 
 // ExportAll returns subscriptions, chains, profiles, apps and settings as
@@ -80,7 +83,7 @@ func ExportAll() string {
 	b := backup{Hermes: 1, Subs: st.Subs, SelSub: st.SelSub, SelNode: st.SelNode, Chains: st.Chains,
 		Profiles: st.Profiles, ActiveProfile: st.ActiveProfile, AppsMode: st.AppsMode, AppsList: st.AppsList,
 		Language: st.Language, Stack: st.Stack, SubSettings: &st.SubSettings, CustomLists: st.CustomLists,
-		GroupOrder: st.GroupOrder}
+		GroupOrder: st.GroupOrder, RemoteDNS: &st.RemoteDNS, DirectDNS: &st.DirectDNS}
 	data, _ := json.MarshalIndent(b, "", "  ")
 	return string(data)
 }
@@ -110,6 +113,12 @@ func ImportAll(text string) error {
 		st.SubSettings = *b.SubSettings
 	}
 	st.CustomLists, st.GroupOrder = b.CustomLists, b.GroupOrder
+	if b.RemoteDNS != nil && config.ValidateDNS(*b.RemoteDNS) == nil {
+		st.RemoteDNS = *b.RemoteDNS
+	}
+	if b.DirectDNS != nil && config.ValidateDNS(*b.DirectDNS) == nil {
+		st.DirectDNS = *b.DirectDNS
+	}
 	config.SetCustomLists(st.CustomLists)
 	clear(delays)
 	err := st.save()

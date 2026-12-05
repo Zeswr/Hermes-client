@@ -211,6 +211,7 @@ public class MainActivity extends Activity implements State.Listener, Listener {
         head.addView(subsTitle, new LinearLayout.LayoutParams(0, -2, 1));
         pingLink = link(L.t("Проверить пинг", "Ping"), v -> ping());
         head.addView(pingLink);
+        head.addView(link(L.t("Цепочка", "Chain"), v -> chainDialog()), beside(dp(8)));
         head.addView(link(L.t("Добавить", "Add"), v -> addDialog()), beside(dp(8)));
         serversView.addView(head, below(dp(12)));
         list = vertical();
@@ -241,6 +242,14 @@ public class MainActivity extends Activity implements State.Listener, Listener {
         settingsView.addView(setting(L.t("Сетевой стек", "Network stack"),
                 L.t("Как VPN обрабатывает трафик. Менять, только если что-то не работает.",
                         "How the VPN handles traffic. Change only if something doesn't work."), stackRow), below(dp(10)));
+        // DNS: the server for sites and the one for the servers' own addresses
+        dnsRow = choices(new String[]{"remote", "direct"},
+                new String[]{L.t("Для сайтов", "For sites"), L.t("Для адресов серверов", "For server addresses")},
+                v -> editDNS((String) v.getTag()));
+        markChoices(dnsRow, "");
+        LinearLayout dnsBox = setting("DNS", " ", dnsRow);
+        dnsHint = (TextView) dnsBox.getChildAt(1);
+        settingsView.addView(dnsBox, below(dp(10)));
         // subscriptions: auto-update and how they are downloaded
         subAutoRow = choices(new String[]{"on", "off"}, new String[]{L.t("Вкл", "On"), L.t("Выкл", "Off")}, v -> {
             subAuto = v.getTag().equals("on");
@@ -280,7 +289,7 @@ public class MainActivity extends Activity implements State.Listener, Listener {
         for (Button b : new Button[]{tabServers, tabLogs, tabSettings}) b.setNextFocusUpId(connect.getId());
         pingLink.setNextFocusUpId(tabServers.getId());
         logs.setNextFocusUpId(tabLogs.getId());
-        for (LinearLayout r : new LinearLayout[]{langRow, stackRow, subAutoRow, subHoursRow, subDirectRow, updRow}) {
+        for (LinearLayout r : new LinearLayout[]{langRow, stackRow, dnsRow, subAutoRow, subHoursRow, subDirectRow, updRow}) {
             for (int i = 0; i < r.getChildCount(); i++) r.getChildAt(i).setId(View.generateViewId());
         }
         for (int i = 0; i < langRow.getChildCount(); i++) langRow.getChildAt(i).setNextFocusUpId(tabSettings.getId());
@@ -361,6 +370,12 @@ public class MainActivity extends Activity implements State.Listener, Listener {
         subHours = st.optInt("sub_minutes", 720) / 60;
         subDirect = st.optBoolean("sub_direct");
         subUA = st.optString("sub_user_agent");
+        remoteDNS = st.optString("remote_dns");
+        directDNS = st.optString("direct_dns");
+        dnsHint.setText(L.t("Для сайтов (через сервер): ", "For sites (through the server): ")
+                + (remoteDNS.isEmpty() ? L.t("по умолчанию, dns.google", "default, dns.google") : remoteDNS) + "\n"
+                + L.t("Для адресов серверов (мимо сервера): ", "For server addresses (past the server): ")
+                + (directDNS.isEmpty() ? L.t("по умолчанию, системный", "default, the system's") : directDNS));
         markChoices(subAutoRow, subAuto ? "on" : "off");
         markChoices(subHoursRow, String.valueOf(subHours));
         markChoices(subDirectRow, subDirect ? "direct" : "tunnel");
@@ -429,7 +444,8 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 first = r;
                 if (r.getTag().equals(focusKey)) restore = r;
             }
-            Button del = link(sub.optBoolean("manual") ? L.t("Удалить все", "Delete all") : L.t("Удалить", "Delete"), v -> confirmDelete(sub));
+            boolean chains = sub.optBoolean("chains");
+            Button del = link(sub.optBoolean("manual") || chains ? L.t("Удалить все", "Delete all") : L.t("Удалить", "Delete"), v -> confirmDelete(sub));
             del.setTextColor(BAD);
             del.setTag("delete:" + id);
             tools.addView(del, first == null ? beside(0) : beside(dp(8)));
@@ -438,6 +454,11 @@ public class MainActivity extends Activity implements State.Listener, Listener {
             h.setNextFocusDownId(View.generateViewId());
             first.setId(h.getNextFocusDownId());
             for (int k = 0; k < tools.getChildCount(); k++) tools.getChildAt(k).setNextFocusUpId(h.getId());
+            if (chains) {
+                TextView hint = mono(L.t("удерживайте OK на цепочке: изменить или удалить", "hold OK on a chain: edit or delete"), 11, DIM);
+                hint.setPadding(dp(12), 0, 0, 0);
+                tools.addView(hint, new LinearLayout.LayoutParams(0, -2, 1));
+            }
             block.addView(tools, below(0));
             if (sub.optBoolean("can_auto")) {
                 boolean chosen = holds && selNode.equals("auto");
@@ -452,8 +473,31 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 String tag = n.optString("tag");
                 boolean chosen = holds && tag.equals(selNode);
                 boolean picked = holds && selNode.equals("auto") && tag.equals(autoNow);
-                View r = nodeRow(id, tag, tag, n.optString("type") + (picked ? L.t(" · авто", " · auto") : ""), "",
-                        n.optInt("delay"), n.optString("country"), chosen, picked, false);
+                CharSequence label = tag;
+                String type = n.optString("type"), country = n.optString("country");
+                JSONArray hops = n.optJSONArray("hops");
+                if (chains && hops != null) {
+                    // a flag before each server, the count before the protocols
+                    android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder();
+                    for (int k = 0; k < hops.length(); k++) {
+                        JSONObject hp = hops.optJSONObject(k);
+                        if (k > 0) b.append(" → ");
+                        app.hermes.common.Flags.append(this, b, hp.optString("country"), 16);
+                        b.append(hp.optString("tag"));
+                    }
+                    label = b;
+                    type = hops.length() + L.t(" серв. · ", " servers · ") + type;
+                    country = "";
+                }
+                View r = nodeRow(id, tag, label, type + (picked ? L.t(" · авто", " · auto") : ""), "",
+                        n.optInt("delay"), country, chosen, picked, false);
+                if (chains) {
+                    r.setLongClickable(true);
+                    r.setOnLongClickListener(v -> {
+                        chainMenu(tag, hops);
+                        return true;
+                    });
+                }
                 block.addView(r, below(dp(6)));
                 if (r.getTag().equals(focusKey)) restore = r;
             }
@@ -547,7 +591,7 @@ public class MainActivity extends Activity implements State.Listener, Listener {
         return (long) Math.ceil((expire * 1000.0 - System.currentTimeMillis()) / 86400000.0);
     }
 
-    private View nodeRow(String subID, String tag, String name, String type, String right, int delay,
+    private View nodeRow(String subID, String tag, CharSequence name, String type, String right, int delay,
                          String country, boolean chosen, boolean autoPick, boolean autoRow) {
         LinearLayout row = horizontal();
         row.setPadding(dp(14), dp(11), dp(14), dp(11));
@@ -651,6 +695,179 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 .show();
     }
 
+    // ---- chains ----
+
+    interface Task {
+        void go() throws Exception;
+    }
+
+    /** Runs t in the background; ok is shown when it worked (null: nothing). */
+    private void run(Task t, String ok) {
+        bg.execute(() -> {
+            try {
+                t.go();
+                if (ok != null) toast(ok);
+            } catch (Exception e) {
+                toast(e.getMessage());
+            }
+        });
+    }
+
+    /** A chain: traffic goes through the servers in order, out of the last one. */
+    private void chainDialog() {
+        bg.execute(() -> {
+            java.util.List<String[]> servers = chainServers();
+            main.post(() -> {
+                if (servers.size() < 2) {
+                    toast(L.t("Для цепочки нужно хотя бы два сервера", "A chain needs at least two servers"));
+                    return;
+                }
+                pickChainHop(servers, new java.util.ArrayList<>());
+            });
+        });
+    }
+
+    /** Asks for the next server of the chain; picked are the ones so far. */
+    private void pickChainHop(java.util.List<String[]> servers, java.util.List<String[]> picked) {
+        java.util.List<String[]> left = new java.util.ArrayList<>();
+        for (String[] sv : servers) if (!picked.contains(sv)) left.add(sv);
+        CharSequence[] labels = new CharSequence[left.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = app.hermes.common.Flags.with(this, left.get(i)[3], left.get(i)[2], 16);
+        int n = picked.size() + 1;
+        String title = n == 1 ? L.t("1. Вход (к нему подключается приставка)", "1. Entry (the box connects to it)")
+                : n + ". " + L.t("Дальше через (последний — выход, его адрес видят сайты)",
+                "Then through (the last one is the exit, sites see its address)");
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(labels, (d, i) -> {
+                    picked.add(left.get(i));
+                    if (picked.size() < 2) pickChainHop(servers, picked);
+                    else chainMore(servers, picked, null);
+                })
+                .setNegativeButton(L.t("Отмена", "Cancel"), null)
+                .show();
+    }
+
+    /** OK held on a chain: edit or delete it. */
+    private void chainMenu(String name, JSONArray hops) {
+        new AlertDialog.Builder(this)
+                .setTitle(name)
+                .setItems(new String[]{L.t("Изменить", "Edit"), L.t("Удалить", "Delete")}, (d, w) -> {
+                    if (w == 1) {
+                        new AlertDialog.Builder(this)
+                                .setTitle(L.t("Удалить цепочку «", "Delete chain «") + name + "»?")
+                                .setPositiveButton(L.t("Удалить", "Delete"), (x, y) -> run(() -> Mobile.deleteChain(name), null))
+                                .setNegativeButton(L.t("Отмена", "Cancel"), null)
+                                .show();
+                        return;
+                    }
+                    bg.execute(() -> {
+                        java.util.List<String[]> servers = chainServers();
+                        java.util.List<String[]> picked = new java.util.ArrayList<>();
+                        for (int i = 0; hops != null && i < hops.length(); i++) {
+                            JSONObject hp = hops.optJSONObject(i);
+                            for (String[] sv : servers) {
+                                if (sv[0].equals(hp.optString("sub")) && sv[1].equals(hp.optString("tag"))) picked.add(sv);
+                            }
+                        }
+                        main.post(() -> chainMore(servers, picked, name));
+                    });
+                })
+                .setNegativeButton(L.t("Отмена", "Cancel"), null)
+                .show();
+    }
+
+    /** Servers a chain can use: sub id, tag, label with the protocol, country. */
+    private java.util.List<String[]> chainServers() {
+        java.util.List<String[]> servers = new java.util.ArrayList<>();
+        try {
+            JSONArray subs = new JSONObject(Mobile.status()).optJSONArray("subs");
+            for (int i = 0; subs != null && i < subs.length(); i++) {
+                JSONObject sub = subs.optJSONObject(i);
+                if (sub.optBoolean("chains")) continue;
+                JSONArray nodes = sub.optJSONArray("nodes");
+                for (int j = 0; nodes != null && j < nodes.length(); j++) {
+                    JSONObject n = nodes.optJSONObject(j);
+                    String tag = n.optString("tag");
+                    servers.add(new String[]{sub.optString("id"), tag,
+                            tag + " (" + n.optString("type") + ")  ·  " + sub.optString("name"), n.optString("country")});
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return servers;
+    }
+
+    /**
+     * The chain so far: pick a server to replace or remove it, add one more,
+     * create it (editing: save it under the old name).
+     */
+    private void chainMore(java.util.List<String[]> servers, java.util.List<String[]> picked, String editing) {
+        CharSequence[] items = new CharSequence[picked.size()];
+        for (int i = 0; i < items.length; i++) {
+            String role = i == 0 ? L.t("вход", "entry") : i == items.length - 1 ? L.t("выход", "exit") : "";
+            android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder((i + 1) + ". ");
+            app.hermes.common.Flags.append(this, b, picked.get(i)[3], 16);
+            items[i] = b.append(picked.get(i)[2]).append(role.isEmpty() ? "" : "  — " + role);
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(L.t("Цепочка (выберите сервер, чтобы заменить или убрать)", "Chain (pick a server to replace or remove it)"))
+                .setItems(items, (d, i) -> hopMenu(servers, picked, i, editing))
+                .setPositiveButton(editing == null ? L.t("Создать", "Create") : L.t("Сохранить", "Save"), (d, w) -> {
+                    JSONArray hops = new JSONArray();
+                    try {
+                        for (String[] sv : picked) hops.put(new JSONObject().put("sub", sv[0]).put("tag", sv[1]));
+                    } catch (Exception ignored) {
+                    }
+                    if (editing == null) run(() -> Mobile.addChain(hops.toString()), L.t("Цепочка добавлена", "Chain added"));
+                    else run(() -> Mobile.editChain(editing, hops.toString()), L.t("Цепочка изменена", "Chain changed"));
+                })
+                .setNegativeButton(L.t("Отмена", "Cancel"), null);
+        if (picked.size() < servers.size()) {
+            b.setNeutralButton(L.t("+ Сервер", "+ Server"), (d, w) -> pickServer(servers, picked, picked.size(), null, editing));
+        }
+        b.show();
+    }
+
+    /** A server of the chain picked: replace or remove it. */
+    private void hopMenu(java.util.List<String[]> servers, java.util.List<String[]> picked, int i, String editing) {
+        java.util.List<String> acts = new java.util.ArrayList<>();
+        acts.add(L.t("Заменить", "Replace"));
+        if (picked.size() > 2) acts.add(L.t("Убрать из цепочки", "Remove from the chain"));
+        new AlertDialog.Builder(this)
+                .setTitle(picked.get(i)[1])
+                .setItems(acts.toArray(new String[0]), (d, w) -> {
+                    if (w == 0) {
+                        pickServer(servers, picked, i, picked.remove(i), editing);
+                    } else {
+                        picked.remove(i);
+                        chainMore(servers, picked, editing);
+                    }
+                })
+                .setNegativeButton(L.t("Назад", "Back"), (d, w) -> chainMore(servers, picked, editing))
+                .show();
+    }
+
+    /** Picks a server not in the chain yet and puts it at position at (back: restore goes back there). */
+    private void pickServer(java.util.List<String[]> servers, java.util.List<String[]> picked, int at,
+                            String[] restore, String editing) {
+        java.util.List<String[]> left = new java.util.ArrayList<>();
+        for (String[] sv : servers) if (!picked.contains(sv)) left.add(sv);
+        CharSequence[] labels = new CharSequence[left.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = app.hermes.common.Flags.with(this, left.get(i)[3], left.get(i)[2], 16);
+        new AlertDialog.Builder(this)
+                .setTitle((at + 1) + ". " + L.t("Сервер", "Server"))
+                .setItems(labels, (d, i) -> {
+                    picked.add(at, left.get(i));
+                    chainMore(servers, picked, editing);
+                })
+                .setNegativeButton(L.t("Назад", "Back"), (d, w) -> {
+                    if (restore != null) picked.add(at, restore);
+                    chainMore(servers, picked, editing);
+                })
+                .show();
+    }
+
     /** QR code and address of the page where a phone or computer pastes the link. */
     private void addDialog() {
         LinearLayout box = vertical();
@@ -738,6 +955,46 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 toast(e.getMessage());
             }
         });
+    }
+
+    private LinearLayout dnsRow;
+    private TextView dnsHint;
+    private String remoteDNS = "", directDNS = "";
+
+    /** Edits one of the two DNS servers in a dialog (the remote's keyboard). */
+    private void editDNS(String which) {
+        boolean remote = which.equals("remote");
+        android.widget.EditText e = new android.widget.EditText(this);
+        e.setSingleLine(true);
+        e.setText(remote ? remoteDNS : directDNS);
+        e.setSelection(e.getText().length());
+        e.setHint(remote ? L.t("пусто: dns.google", "empty: dns.google") : L.t("пусто: системный DNS", "empty: the system's DNS"));
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        LinearLayout box = vertical();
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        TextView help = text(L.t("IP (9.9.9.9) — обычный DNS · домен (dns.quad9.net) — DNS-over-TLS · https://dns.quad9.net/dns-query — DNS-over-HTTPS. Пусто — по умолчанию.",
+                "An IP (9.9.9.9) — plain DNS · a domain (dns.quad9.net) — DNS-over-TLS · https://dns.quad9.net/dns-query — DNS-over-HTTPS. Empty — the default."), 13, MUTED);
+        box.addView(help);
+        box.addView(e, below(dp(8)));
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(remote ? L.t("DNS для сайтов", "DNS for sites") : L.t("DNS для адресов серверов", "DNS for server addresses"))
+                .setView(box)
+                .setPositiveButton(L.t("Сохранить", "Save"), (d, w) -> {
+                    String v = e.getText().toString();
+                    String r = remote ? v : remoteDNS, dr = remote ? directDNS : v;
+                    bg.execute(() -> {
+                        try {
+                            Mobile.setDNS(r, dr);
+                            toast(L.t("DNS сохранён", "DNS saved"));
+                        } catch (Exception ex) {
+                            toast(ex.getMessage());
+                        }
+                        refresh();
+                    });
+                })
+                .setNegativeButton(L.t("Отмена", "Cancel"), null)
+                .show();
     }
 
     private void setLanguage(String lang) {
@@ -850,7 +1107,9 @@ public class MainActivity extends Activity implements State.Listener, Listener {
     }
 
     private void toast(String s) {
-        main.post(() -> Toast.makeText(this, s, Toast.LENGTH_SHORT).show());
+        // Go's errors start in lower case
+        String t = s == null || s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
+        main.post(() -> Toast.makeText(this, t, Toast.LENGTH_SHORT).show());
     }
 
     static String bytes(long n) {

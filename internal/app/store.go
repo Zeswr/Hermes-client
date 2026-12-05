@@ -46,6 +46,8 @@ type Persisted struct {
 	// TZRestore is Windows' own one, kept while it is changed.
 	TZSync    bool   `json:"tz_sync,omitempty"`
 	TZRestore string `json:"tz_restore,omitempty"`
+	// LogFile: the journal is written to data\hermes.log too.
+	LogFile bool `json:"log_file,omitempty"`
 }
 
 func (p *Persisted) activeProfile() config.Profile {

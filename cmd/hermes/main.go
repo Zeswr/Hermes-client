@@ -12,6 +12,7 @@ import (
 	"hermes/internal/app"
 	"hermes/internal/gui"
 	"hermes/internal/killswitch"
+	"hermes/internal/version"
 
 	"golang.org/x/sys/windows"
 )
@@ -33,6 +34,8 @@ func main() {
 	// everything Hermes keeps lives next to it and its cores: the servers
 	// (state.dat), the lists, the cores' work files, the window's data
 	dataDir := filepath.Join(filepath.Dir(exe), "data")
+	app.OpenLog(dataDir)
+	app.Logf("start: Hermes %s, %s, args %q", version.Version, exe, os.Args[1:])
 	// started by an update: the Hermes before it is still quitting and holds
 	// the single-instance lock
 	waitForPID(os.Args[1:])

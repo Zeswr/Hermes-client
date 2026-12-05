@@ -3,4 +3,4 @@
 // (versionName, and versionCode = major*10000 + minor*100 + patch).
 package version
 
-const Version = "1.0.0"
+const Version = "1.1.0"

@@ -113,6 +113,11 @@ with zipfile.ZipFile(out, "a", zipfile.ZIP_DEFLATED) as z:
 EOF
 "$BT/zipalign.exe" -f -p 4 $OUT/unsigned.apk $OUT/aligned.apk
 
+if [ ! -f "$KEYSTORE" ] && [ -n "${CI:-}" ]; then
+	# a new key would make the release uninstallable over the old one
+	echo "no signing key $KEYSTORE (the repository secrets are missing)" >&2
+	exit 1
+fi
 if [ ! -f "$KEYSTORE" ]; then
 	echo "== new signing key $KEYSTORE (password in $PASSFILE)"
 	python -c "import secrets; print(secrets.token_urlsafe(24))" > "$PASSFILE"

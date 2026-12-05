@@ -31,7 +31,18 @@ const (
 	ActionProxy  Action = "proxy"
 	ActionDirect Action = "direct"
 	ActionBlock  Action = "block"
+	// ActionServer sends the traffic through one server or chain (Server),
+	// whichever is picked for the rest; it is blocked while that server is
+	// gone (removed from its subscription, renamed).
+	ActionServer Action = "server"
 )
+
+// ServerRef names a server as the app keeps it: its subscription (or
+// "chains") and its name there.
+type ServerRef struct {
+	Sub string `json:"sub"`
+	Tag string `json:"tag"`
+}
 
 // RouteRule matches when (any domain OR any IP) AND port AND process AND
 // protocol AND network — each group only if it is filled in.
@@ -39,6 +50,8 @@ type RouteRule struct {
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
 	Action  Action `json:"action"`
+	// Server: where ActionServer sends the traffic
+	Server *ServerRef `json:"server,omitempty"`
 	// "example.com" (the domain and its subdomains), "full:example.com",
 	// "keyword:google", "regexp:^ads\.", "geosite:category-ru",
 	// "rf-geosite:ru-blocked" (runetfreedom lists)
@@ -158,6 +171,10 @@ func ValidateRouting(r Routing) error {
 func validateRule(r RouteRule) error {
 	switch r.Action {
 	case ActionProxy, ActionDirect, ActionBlock:
+	case ActionServer:
+		if r.Server == nil || r.Server.Sub == "" || r.Server.Tag == "" {
+			return errors.New(i18n.T("no server picked", "не выбран сервер"))
+		}
 	default:
 		return i18n.E("unknown action %q", "неизвестное действие %q", r.Action)
 	}
@@ -373,15 +390,18 @@ func (r Routing) RuleSets() []RuleSet {
 }
 
 // compiledRule is one user rule in sing-box form; dns holds its domain
-// matchers for the local-DNS rule of direct traffic.
+// matchers when the rule is purely about domains (their DNS goes where the
+// traffic does), outbound where it sends the traffic ("" blocks).
 type compiledRule struct {
-	route M
-	dns   M
+	route    M
+	dns      M
+	outbound string
 }
 
 // compileRule converts a rule; ok=false when it can't be used yet because
 // all its domain/IP conditions are rule-sets that aren't available.
-func compileRule(r RouteRule, available func(tag string) bool) (c compiledRule, ok bool) {
+// server finds the outbound of a ServerRef ("" when the server is gone).
+func compileRule(r RouteRule, available func(tag string) bool, server func(ServerRef) string) (c compiledRule, ok bool) {
 	m := M{}
 	dns := M{}
 	var ruleSets, dnsRuleSets []string
@@ -473,17 +493,51 @@ func compileRule(r RouteRule, available func(tag string) bool) (c compiledRule, 
 
 	switch r.Action {
 	case ActionBlock:
-		m["action"] = "reject"
 	case ActionDirect:
-		m["outbound"] = "direct"
+		c.outbound = "direct"
+	case ActionServer:
+		if server != nil && r.Server != nil {
+			c.outbound = server(*r.Server)
+		}
 	default:
-		m["outbound"] = "proxy-out"
+		c.outbound = "proxy-out"
 	}
-	// DNS: only rules that are purely about domains send their names to
-	// local DNS; a port/process condition can't be known at DNS time.
-	if r.Action == ActionDirect && len(r.IPs)+len(r.Ports)+len(r.Processes)+len(r.Protocols) == 0 && r.Network == "" && len(dns) > 0 {
+	if c.outbound == "" {
+		m["action"] = "reject"
+	} else {
+		m["outbound"] = c.outbound
+	}
+	// DNS: only rules that are purely about domains pick a DNS server; a
+	// port/process condition can't be known at DNS time.
+	if c.outbound != "" && len(r.IPs)+len(r.Ports)+len(r.Processes)+len(r.Protocols) == 0 && r.Network == "" && len(dns) > 0 {
 		c.dns = dns
 	}
 	c.route = m
 	return c, true
+}
+
+// RenameServer points rules that send traffic through server from to to
+// (a chain's name follows its servers).
+func RenameServer(ps []Profile, from, to ServerRef) {
+	for _, p := range ps {
+		for i := range p.Rules {
+			if r := &p.Rules[i]; r.Server != nil && *r.Server == from {
+				r.Server = &ServerRef{Sub: to.Sub, Tag: to.Tag}
+			}
+		}
+	}
+}
+
+// Servers lists the servers enabled rules send traffic through.
+func (r Routing) Servers() []ServerRef {
+	if !r.Enabled {
+		return nil
+	}
+	var out []ServerRef
+	for _, rule := range r.Rules {
+		if rule.Enabled && rule.Action == ActionServer && rule.Server != nil {
+			out = append(out, *rule.Server)
+		}
+	}
+	return out
 }

@@ -23,14 +23,16 @@ import app.hermes.mobile.Mobile;
 import static app.hermes.phone.Ui.*;
 
 /**
- * Two tabs: System (language, the TUN stack, background work, backup, logs and
- * connections) and Subscriptions (auto-update, how they are downloaded).
+ * Three tabs: System (language, the TUN stack, background work, backup, logs and
+ * connections), DNS (the servers for sites and for the servers' addresses) and
+ * Subscriptions (auto-update, how they are downloaded).
  */
 final class SettingsView {
     private final PhoneActivity a;
     private final Ui ui;
     private LinearLayout langRow, stackRow, coreRow, viewRow, conns;
-    private LinearLayout tabRow, sysCol, subsCol, subHoursRow;
+    private LinearLayout tabRow, sysCol, dnsCol, subsCol, subHoursRow;
+    private android.widget.EditText dnsRemote, dnsDirect;
     private android.widget.EditText subUA;
     private boolean subAuto = true, subDirect;
     private TextView logs, battery;
@@ -49,10 +51,13 @@ final class SettingsView {
         outer.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(20));
         scroll.addView(outer);
         sysCol = ui.vertical();
+        dnsCol = ui.vertical();
         subsCol = ui.vertical();
         outer.addView(sysCol);
+        outer.addView(dnsCol);
         outer.addView(subsCol);
         tabBar();
+        buildDNS();
         buildSubs();
         tab("system");
         LinearLayout col = sysCol;
@@ -151,14 +156,14 @@ final class SettingsView {
     }
 
     /**
-     * System | Subscriptions: a bar like the bottom one, right above it, shown
+     * System | DNS | Subscriptions: a bar like the bottom one, right above it, shown
      * with this page (PhoneActivity puts it there).
      */
     View tabBar() {
         if (tabRow != null) return tabRow;
         tabRow = ui.horizontal();
         tabRow.setBackground(ui.box(BG, BORDER, 1, 0));
-        String[][] tabs = {{"system", L.t("Система", "System")}, {"subs", L.t("Подписки", "Subscriptions")}};
+        String[][] tabs = {{"system", L.t("Система", "System")}, {"dns", "DNS"}, {"subs", L.t("Подписки", "Subscriptions")}};
         for (String[] tb : tabs) {
             TextView t = ui.mono(tb[1].toUpperCase(java.util.Locale.ROOT), 11, MUTED);
             t.setLetterSpacing(0.1f);
@@ -178,7 +183,45 @@ final class SettingsView {
             t.setTextColor(which.equals(t.getTag()) ? ACCENT : MUTED);
         }
         sysCol.setVisibility(which.equals("system") ? View.VISIBLE : View.GONE);
+        dnsCol.setVisibility(which.equals("dns") ? View.VISIBLE : View.GONE);
         subsCol.setVisibility(which.equals("subs") ? View.VISIBLE : View.GONE);
+    }
+
+    /** The DNS tab: the server for sites and the one for the servers' own addresses. */
+    private void buildDNS() {
+        LinearLayout remote = ui.card();
+        remote.addView(ui.label(L.t("DNS для сайтов", "DNS for sites")));
+        remote.addView(ui.text(L.t("Идёт через сервер: провайдер не видит запросы.",
+                "Goes through the server: your provider doesn't see the queries."), 13, MUTED), ui.below(ui.dp(4)));
+        dnsRemote = dnsInput(L.t("по умолчанию: dns.google (DNS-over-TLS)", "default: dns.google (DNS-over-TLS)"));
+        remote.addView(dnsRemote, ui.below(ui.dp(10)));
+        dnsCol.addView(remote);
+
+        LinearLayout direct = ui.card();
+        direct.addView(ui.label(L.t("DNS для адресов серверов", "DNS for server addresses")));
+        direct.addView(ui.text(L.t("Находит адреса самих серверов и сайтов из правил «напрямую»; идёт мимо сервера.",
+                "Finds the servers' own addresses and sites of \"direct\" rules; goes past the server."), 13, MUTED), ui.below(ui.dp(4)));
+        dnsDirect = dnsInput(L.t("по умолчанию: системный DNS", "default: the system's DNS"));
+        direct.addView(dnsDirect, ui.below(ui.dp(10)));
+        dnsCol.addView(direct, ui.below(ui.dp(10)));
+
+        dnsCol.addView(ui.text(L.t("IP (9.9.9.9) — обычный DNS · домен (dns.quad9.net) — DNS-over-TLS · https://dns.quad9.net/dns-query — DNS-over-HTTPS · ещё tls://, quic://, h3://, tcp://. Пусто — по умолчанию.",
+                "An IP (9.9.9.9) — plain DNS · a domain (dns.quad9.net) — DNS-over-TLS · https://dns.quad9.net/dns-query — DNS-over-HTTPS · also tls://, quic://, h3://, tcp://. Empty — the default."),
+                12, MUTED), ui.below(ui.dp(10)));
+        dnsCol.addView(ui.primary(L.t("Сохранить", "Save"), v -> {
+            String r = dnsRemote.getText().toString(), d = dnsDirect.getText().toString();
+            dnsRemote.clearFocus();
+            dnsDirect.clearFocus();
+            a.run(() -> Mobile.setDNS(r, d), L.t("DNS сохранён", "DNS saved"));
+        }), ui.below(ui.dp(12)));
+    }
+
+    private android.widget.EditText dnsInput(String hint) {
+        android.widget.EditText e = ui.input(hint, false);
+        e.setTypeface(android.graphics.Typeface.MONOSPACE);
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        return e;
     }
 
     /** The Subscriptions tab. */
@@ -316,6 +359,8 @@ final class SettingsView {
         subHoursRow.setVisibility(subAuto ? View.VISIBLE : View.GONE);
         subUA.setHint("User-Agent: " + st.optString("sub_default_ua"));
         if (!subUA.hasFocus()) subUA.setText(st.optString("sub_user_agent"));
+        if (!dnsRemote.hasFocus()) dnsRemote.setText(st.optString("remote_dns"));
+        if (!dnsDirect.hasFocus()) dnsDirect.setText(st.optString("direct_dns"));
         ui.mark(langRow, st.optString("language", "en"));
         ui.mark(stackRow, st.optString("stack").isEmpty() ? "mixed" : st.optString("stack"));
         ui.mark(coreRow, st.optString("vless_core", "sing-box"));

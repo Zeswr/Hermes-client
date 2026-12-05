@@ -54,7 +54,7 @@ func TestCompileRule(t *testing.T) {
 		Protocols: []string{"bittorrent"},
 		Network:   "udp",
 	}
-	c, ok := compileRule(r, all)
+	c, ok := compileRule(r, all, nil)
 	if !ok {
 		t.Fatal("rule dropped")
 	}
@@ -96,29 +96,49 @@ func TestCompileRule(t *testing.T) {
 	}
 
 	// domain-only direct rule feeds local DNS (geosite yes, geoip never)
-	c, _ = compileRule(RouteRule{Action: ActionDirect, Domains: []string{"ya.ru", "geosite:category-ru"}}, all)
+	c, _ = compileRule(RouteRule{Action: ActionDirect, Domains: []string{"ya.ru", "geosite:category-ru"}}, all, nil)
 	if !reflect.DeepEqual(c.dns, M{"domain_suffix": []string{"ya.ru"}, "rule_set": []string{"geosite-category-ru"}}) {
 		t.Errorf("dns %v", c.dns)
 	}
-	c, _ = compileRule(RouteRule{Action: ActionProxy, Domains: []string{"x.com"}}, all)
-	if c.dns != nil {
-		t.Error("proxy rule must not use local DNS")
+	c, _ = compileRule(RouteRule{Action: ActionProxy, Domains: []string{"x.com"}}, all, nil)
+	if c.outbound != "proxy-out" || c.dns == nil {
+		t.Errorf("proxy rule: %v %v", c.outbound, c.dns)
 	}
-	c, _ = compileRule(RouteRule{Action: ActionBlock, Domains: []string{"ads.com"}}, all)
-	if c.route["action"] != "reject" || c.route["outbound"] != nil {
+	c, _ = compileRule(RouteRule{Action: ActionBlock, Domains: []string{"ads.com"}}, all, nil)
+	if c.route["action"] != "reject" || c.route["outbound"] != nil || c.dns != nil {
 		t.Errorf("block: %v", c.route)
+	}
+
+	// a server rule: its outbound; blocked while the server is gone
+	de := &ServerRef{Sub: "s1", Tag: "Germany"}
+	server := func(r ServerRef) string {
+		if r == *de {
+			return "Germany 2"
+		}
+		return ""
+	}
+	c, _ = compileRule(RouteRule{Action: ActionServer, Server: de, Domains: []string{"x.com"}}, all, server)
+	if c.route["outbound"] != "Germany 2" || c.outbound != "Germany 2" || c.dns == nil {
+		t.Errorf("server: %v", c.route)
+	}
+	c, _ = compileRule(RouteRule{Action: ActionServer, Server: &ServerRef{Sub: "s1", Tag: "Gone"}, Domains: []string{"x.com"}}, all, server)
+	if c.route["action"] != "reject" || c.route["outbound"] != nil || c.dns != nil {
+		t.Errorf("gone server: %v", c.route)
+	}
+	if validateRule(RouteRule{Action: ActionServer, Domains: []string{"x.com"}}) == nil {
+		t.Error("server rule without a server accepted")
 	}
 
 	// missing rule-sets: drop only the list, or the whole rule if nothing is left
 	none := func(string) bool { return false }
-	if _, ok := compileRule(RouteRule{Action: ActionDirect, Domains: []string{"geosite:category-ru"}}, none); ok {
+	if _, ok := compileRule(RouteRule{Action: ActionDirect, Domains: []string{"geosite:category-ru"}}, none, nil); ok {
 		t.Error("rule with only a missing list must be dropped (it would match everything)")
 	}
-	c, ok = compileRule(RouteRule{Action: ActionDirect, Domains: []string{"geosite:category-ru", "ya.ru"}}, none)
+	c, ok = compileRule(RouteRule{Action: ActionDirect, Domains: []string{"geosite:category-ru", "ya.ru"}}, none, nil)
 	if !ok || c.route["rule_set"] != nil || c.route["domain_suffix"] == nil {
 		t.Errorf("partial rule: %v %v", ok, c.route)
 	}
-	if _, ok := compileRule(RouteRule{Action: ActionDirect, Ports: []string{"22"}}, none); !ok {
+	if _, ok := compileRule(RouteRule{Action: ActionDirect, Ports: []string{"22"}}, none, nil); !ok {
 		t.Error("rule without lists must stay")
 	}
 }

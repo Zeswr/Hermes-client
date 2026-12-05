@@ -104,6 +104,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 }
 .btn:hover { border-color: var(--accent-line); color: var(--accent); }
 .btn.small { padding: 4px 10px; font-size: 10px; }
+.btn.save { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.btn.save:hover { color: var(--on-accent); filter: brightness(1.08); }
 button.link {
   background: none; border: none; padding: 2px 0; color: var(--accent);
   font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase;
@@ -254,6 +256,8 @@ input.rename { padding: 3px 8px; font-weight: 600; }
 .action.proxy { color: var(--accent); border-color: var(--accent-line); }
 .action.direct { color: var(--good); border-color: rgba(143, 191, 122, 0.45); }
 .action.block { color: var(--bad); border-color: rgba(229, 96, 77, 0.45); }
+.action.server { color: var(--text); border-color: var(--border-strong); text-transform: none; letter-spacing: 0.02em; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action.gone { color: var(--bad); border-color: rgba(229, 96, 77, 0.45); }
 
 /* chips: все 10 / оплачены 2 */
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -62,6 +63,9 @@ type state struct {
 	CustomLists []config.CustomList `json:"custom_lists,omitempty"`
 	// GroupOrder: the groups' IDs in the order the user put them
 	GroupOrder []string `json:"group_order,omitempty"`
+	// DNS servers the user set (config/dns.go); "" = the defaults
+	RemoteDNS string `json:"remote_dns,omitempty"`
+	DirectDNS string `json:"direct_dns,omitempty"`
 }
 
 func nodeKey(subID, tag string) string { return subID + "\x00" + tag }
@@ -143,6 +147,35 @@ type built struct {
 	selected  string            // nodeKey the selector starts on
 	missing   []string          // rule-sets left out: not downloaded yet
 	xray      *config.Xray      // XHTTP servers Xray runs (xray.go); nil: none
+	rules     map[string]string // servers of rules (ruleServers) as built
+}
+
+// ruleServers: the servers rules of the active profile send traffic
+// through, each as it is now ("": gone, those rules block).
+func (st *state) ruleServers() map[string]string {
+	out := map[string]string{}
+	p := st.activeProfile()
+	if p == nil {
+		return out
+	}
+	for _, r := range p.Routing().Servers() {
+		fp := ""
+		if r.Sub == chainsID {
+			for _, c := range st.chainViews() {
+				if c.name == r.Tag && !c.broken() {
+					fp = string(st.fingerprint(chainsID, subscription.Node{Tag: c.name}))
+				}
+			}
+		} else if s := st.sub(r.Sub); s != nil {
+			for _, n := range s.Nodes {
+				if n.Tag == r.Tag {
+					fp = string(n.Outbound)
+				}
+			}
+		}
+		out[nodeKey(r.Sub, r.Tag)] = fp
+	}
+	return out
 }
 
 // build merges the servers of all subscriptions: a name found in several
@@ -236,13 +269,16 @@ func (st *state) build(settings config.Settings) (*built, error) {
 	}
 	b.selected = nodeKey(s.ID, tag)
 	b.missing = st.routingSettings(&settings)
+	b.rules = st.ruleServers()
 	settings.Selected = b.tags[b.selected]
+	settings.ServerOutbound = func(r config.ServerRef) string { return b.tags[nodeKey(r.Sub, r.Tag)] }
 	nodes, xr, err := config.SplitXray(nodes, "", config.RandomSecret(24), st.VLESSCore == "xray", freePort)
 	if err != nil {
 		return nil, err
 	}
 	settings.Xray, b.xray = xr, xr
 	settings.AutoGroups = groups
+	settings.RemoteDNS, settings.DirectDNS = st.RemoteDNS, st.DirectDNS
 	cfg, err := config.Build(settings, nodes)
 	if err != nil {
 		return nil, err
@@ -525,6 +561,9 @@ func applyChange() {
 			}
 		}
 	}
+	if !maps.Equal(run.rules, st.ruleServers()) {
+		inConfig = false // a server of a rule changed or is gone
+	}
 	c := clash
 	mu.Unlock()
 	if inConfig && c != nil {
@@ -654,6 +693,9 @@ type statusView struct {
 	SubDirect     bool   `json:"sub_direct"`
 	SubUserAgent  string `json:"sub_user_agent"`
 	SubDefaultUA  string `json:"sub_default_ua"`
+	// DNS servers the user set; "" = the defaults
+	RemoteDNS string `json:"remote_dns"`
+	DirectDNS string `json:"direct_dns"`
 }
 
 // Status describes everything the screen shows, as JSON.
@@ -664,7 +706,8 @@ func Status() string {
 		Language: st.lang(), Stack: st.Stack, VLESSCore: cmpOr(st.VLESSCore, "sing-box"),
 		SubAutoUpdate: st.SubSettings.Auto(), SubMinutes: int(st.SubSettings.Interval() / time.Minute),
 		SubDirect:    st.SubSettings.Direct,
-		SubUserAgent: st.SubSettings.UserAgent, SubDefaultUA: subscription.UserAgent}
+		SubUserAgent: st.SubSettings.UserAgent, SubDefaultUA: subscription.UserAgent,
+		RemoteDNS: st.RemoteDNS, DirectDNS: st.DirectDNS}
 	s, tag := st.selection()
 	if s != nil {
 		v.SelSub, v.SelNode = s.ID, tag

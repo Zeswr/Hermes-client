@@ -432,6 +432,32 @@ func cmpOr(a, b string) string {
 	return b
 }
 
+// SetDNS sets the DNS server for sites (through the server) and the one for
+// the servers' addresses and direct sites ("" = the defaults); a running core
+// restarts with them.
+func SetDNS(remote, direct string) error {
+	remote, direct = strings.TrimSpace(remote), strings.TrimSpace(direct)
+	if err := config.ValidateDNS(remote); err != nil {
+		return err
+	}
+	if err := config.ValidateDNS(direct); err != nil {
+		return err
+	}
+	mu.Lock()
+	same := st.RemoteDNS == remote && st.DirectDNS == direct
+	st.RemoteDNS, st.DirectDNS = remote, direct
+	err := st.save()
+	mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if !same {
+		err = reload()
+	}
+	notify()
+	return err
+}
+
 // SetStack picks the TUN stack ("" = mixed, "system", "gvisor"); a running
 // core restarts with it.
 func SetStack(stack string) error {

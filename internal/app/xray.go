@@ -155,10 +155,23 @@ func xrayVersion(exe string) string {
 	return f[1]
 }
 
-// xrayWantedLocked: the server at key goes through Xray: one Xray runs,
-// "auto" of a subscription that has such servers, or a chain with one.
-// Xray runs only then.
+// xrayWantedLocked: the server at key, or one a rule sends traffic
+// through, goes through Xray. Xray runs only then.
 func (s *Service) xrayWantedLocked(x *config.Xray, key string) bool {
+	if s.xrayServesLocked(x, key) {
+		return true
+	}
+	for k, fp := range s.runRules {
+		if fp != "" && s.xrayServesLocked(x, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// xrayServesLocked: the server at key goes through Xray: one Xray runs,
+// "auto" of a subscription that has such servers, or a chain with one.
+func (s *Service) xrayServesLocked(x *config.Xray, key string) bool {
 	if x == nil || key == "" {
 		return false
 	}
