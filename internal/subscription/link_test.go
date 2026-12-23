@@ -561,3 +561,68 @@ func TestVLESSXrayVariants(t *testing.T) {
 		t.Error("legacy Xray server")
 	}
 }
+
+// Xray dropped allowInsecure: a pinned certificate (pcs, vcn) goes to Xray,
+// which then runs the server (sing-box pins only keys); allowInsecure alone
+// is left out with a warning, and a malformed pin is refused.
+func TestVLESSCertPin(t *testing.T) {
+	u := "vless://2b5c1c3e-6c43-4a8b-9d4f-1e2a3b4c5d6e@h:443?type=tcp&security=tls&sni=h"
+	pin := "CE:AB:B9:5C:C6:EA:16:E6:75:75:35:2A:F4:A3:C9:3E:3E:38:47:41:02:8B:DD:23:7E:30:2E:30:99:45:A8:CA"
+	o, _, err := ParseLink(u + "&pcs=" + url.QueryEscape(pin) + "&vcn=www.ripe.net#p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(o)
+	x := string(o.Xray)
+	if !IsXray(raw) || !strings.Contains(x, `"pinnedPeerCertSha256":"`+pin+`"`) || !strings.Contains(x, `"verifyPeerCertByName":"www.ripe.net"`) {
+		t.Fatalf("pin must go to Xray, which runs the server: %s", raw)
+	}
+
+	o, warns, err := ParseLink(strings.Replace(u, "type=tcp", "type=xhttp", 1) + "&allowInsecure=1#i")
+	if err != nil || strings.Contains(string(o.Xray), "allowInsecure") || len(warns) != 1 {
+		t.Fatalf("allowInsecure must be left out with a warning: %v %s %v", err, o.Xray, warns)
+	}
+	// sing-box still skips the check of the servers it runs
+	if o, _, err := ParseLink(u + "&allowInsecure=1#s"); err != nil || o.TLS == nil || !o.TLS.Insecure {
+		t.Fatalf("sing-box insecure: %v %+v", err, o)
+	}
+
+	for _, bad := range []string{"abcd", "zz" + strings.Repeat("00", 31)} {
+		if _, _, err := ParseLink(u + "&pcs=" + bad + "#b"); err == nil || !strings.Contains(err.Error(), "pcs") {
+			t.Errorf("pcs=%s: want a pcs error, got %v", bad, err)
+		}
+	}
+}
+
+// A Hysteria2 server with a pinned certificate (pinSHA256) runs in Xray,
+// which pins certificates by their SHA-256 (sing-box only pins keys):
+// obfuscation and port hopping go into Xray's finalmask.
+func TestHysteria2CertPin(t *testing.T) {
+	pin := "ceabb95cc6ea16e67575352af4a3c93e3e384741028bdd237e302e309945a8ca"
+	o, _, err := ParseLink("hy2://user:pass@203.0.113.7:443?sni=h.example&insecure=1&obfs=salamander&obfs-password=obfs-pw&mport=20000-20100&pinSHA256=" + pin + "#p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(o)
+	x := string(o.Xray)
+	for _, want := range []string{`"protocol":"hysteria"`, `"address":"203.0.113.7"`, `"port":20000`, `"auth":"user:pass"`,
+		`"pinnedPeerCertSha256":"` + pin + `"`, `"serverName":"h.example"`, `"type":"salamander"`, `"password":"obfs-pw"`,
+		`"type":"udphop"`, `"remotePorts":"20000-20100"`} {
+		if !strings.Contains(x, want) {
+			t.Errorf("missing %s in %s", want, x)
+		}
+	}
+	if !IsXray(raw) || o.TLS.Insecure {
+		t.Errorf("must run in Xray, without insecure: %s", raw)
+	}
+
+	for _, bad := range []string{"pinSHA256=abcd", "obfs=salamander&obfs-password=ob&pinSHA256=" + pin} {
+		if _, _, err := ParseLink("hy2://pass@203.0.113.7:443?" + bad + "#b"); err == nil {
+			t.Errorf("%s: want an error", bad)
+		}
+	}
+	// without a pin sing-box runs it, as before
+	if o, _, err := ParseLink("hy2://pass@203.0.113.7:443?insecure=1#s"); err != nil || o.Xray != nil || !o.TLS.Insecure {
+		t.Errorf("no pin: %v %+v", err, o)
+	}
+}

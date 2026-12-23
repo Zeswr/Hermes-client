@@ -9,10 +9,10 @@ Set-Location $PSScriptRoot
 
 # The cores go into bin\ (not committed): downloaded from their GitHub
 # releases when missing and checked against the pinned SHA-256.
-$singBoxVersion = "1.14.1"
+$singBoxVersion = "1.14.11"
 $singBoxSHA = (Select-String -Path internal\core\version.go -Pattern 'PinnedSHA256 = "([0-9a-f]{64})"').Matches[0].Groups[1].Value
-$xrayTag = "26.11.9"
-$xraySHA = "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185"
+$xrayTag = "26.12.22"
+$xraySHA = "ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb"
 
 function Get-Core([string]$Exe, [string]$Url, [string]$SHA, [hashtable]$Files) {
     if (Test-Path "bin\$Exe") { return }

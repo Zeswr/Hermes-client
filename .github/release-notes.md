@@ -1,22 +1,16 @@
-## Что нового
-
-- **Правило «через сервер или цепочку»** (ПК, Android): сайты из правила идут через выбранный сервер, а остальной трафик через основной. Если этот сервер удалён, правило блокирует трафик, а не пускает его мимо.
-- **Свой DNS** (ПК, Android): отдельно для сайтов (через сервер) и для адресов серверов. Поддерживаются обычный DNS, DNS-over-TLS, DNS-over-HTTPS, QUIC, HTTP/3. Настройка попадает в резервную копию.
-- **Цепочки на Android TV**: создание, изменение и удаление с пульта.
-- **Редактор роутинга** (ПК, Android): изменения применяются только по кнопке «Сохранить», соединение не перезапускается на каждом шаге. Порядок правил меняется перетаскиванием.
-- ПК: журнал Hermes на вкладке «Журнал» (без адресов и ключей серверов). Запись в файл `data\hermes.log` включается там же, по умолчанию выключена.
-- Исправления и улучшения.
-
 ## What's new
 
-- **"Through a server or chain" rule** (PC, Android): the rule's sites go through the chosen server, everything else through the main one. If that server is removed, the rule blocks the traffic instead of letting it bypass.
-- **Custom DNS** (PC, Android): one for sites (through the server) and one for server addresses. Supports plain DNS, DNS-over-TLS, DNS-over-HTTPS, QUIC and HTTP/3. Included in backups.
-- **Chains on Android TV**: create, edit and delete them with the remote.
-- **Routing editor** (PC, Android): changes apply only on "Save", so the connection no longer restarts at every step. Rules are reordered by dragging.
-- PC: Hermes' journal in the Logs tab (no server addresses or keys). Writing it to `data\hermes.log` is turned on there, off by default.
+- **Pinned certificates** (PC, Android, TV): links with `pinSHA256` (Hysteria2) and `pcs` / `vcn` (VLESS) work, so a server with a self-signed certificate can be verified instead of skipping the check with `insecure`.
+- **Device ID for subscriptions** (PC, Android, TV): the `x-hwid` header lets panels with a device limit tell your devices apart. It is a random ID made by Hermes; nothing is read from the hardware.
 - Fixes and improvements.
 
-## Проверка подлинности / Verify
+## Что нового
+
+- **Закрепление сертификатов** (ПК, Android, TV): работают ссылки с `pinSHA256` (Hysteria2) и `pcs` / `vcn` (VLESS). Сервер с самоподписанным сертификатом теперь можно проверять, а не отключать проверку через `insecure`.
+- **ID устройства для подписок** (ПК, Android, TV): по заголовку `x-hwid` панели с лимитом устройств различают ваши устройства. ID случайный, его создаёт Hermes, данные о железе не читаются.
+- Исправления и улучшения.
+
+## Verify / Проверка подлинности
 
 ```
 gh attestation verify <file> --repo Zeswr/Hermes-client

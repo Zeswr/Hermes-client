@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"context"
+	"crypto/rand"
 	"net"
 	"strings"
 	"time"
@@ -52,9 +53,16 @@ func (s Settings) Agent() string {
 	return UserAgent
 }
 
+// NewDeviceID is the x-hwid of this installation: random, nothing of the
+// hardware. Panels tell a user's devices apart by it (Remnawave wants 10–64
+// Latin letters, digits, "=" or "-").
+func NewDeviceID() string { return rand.Text() }
+
 // FetchOptions: how Fetch reaches the panel.
 type FetchOptions struct {
 	UserAgent string // "": UserAgent
+	// DeviceID is sent as x-hwid; "": not sent
+	DeviceID string
 	// Dial replaces the system dialer (to reach the panel past the tunnel)
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }

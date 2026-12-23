@@ -659,6 +659,9 @@ func FetchWith(ctx context.Context, url string, o FetchOptions) (*Fetched, error
 		return nil, errHTTPS()
 	}
 	req.Header.Set("User-Agent", cmpOr(strings.TrimSpace(o.UserAgent), UserAgent))
+	if o.DeviceID != "" {
+		req.Header.Set("X-Hwid", o.DeviceID)
+	}
 	client := httpsOnly
 	if o.Dial != nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()

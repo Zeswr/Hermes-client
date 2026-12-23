@@ -42,8 +42,8 @@ tv) NAME=TV ;;
 phone) NAME=Android ;;
 *) echo "APP must be tv or phone" >&2; exit 2 ;;
 esac
-SINGBOX=1.14.1
-TAGS=with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0
+SINGBOX=1.14.11
+TAGS=with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,http2legacy,badlinkname,tfogo_checklinkname0
 
 export JAVA_HOME=$JDK PATH="$JDK/bin:$PATH"
 # The TV build pulls in sing-box's whole module tree, Windows drivers

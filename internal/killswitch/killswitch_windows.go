@@ -174,10 +174,11 @@ func buildRules(c Config) ([]*wf.Rule, error) {
 
 	var rules []*wf.Rule
 	for _, fam := range []struct {
-		name  string
-		layer wf.LayerID
-		v6    bool
-	}{{"v4", wf.LayerALEAuthConnectV4, false}, {"v6", wf.LayerALEAuthConnectV6, true}} {
+		name    string
+		layer   wf.LayerID
+		forward wf.LayerID
+		v6      bool
+	}{{"v4", wf.LayerALEAuthConnectV4, wf.LayerIPForwardV4, false}, {"v6", wf.LayerALEAuthConnectV6, wf.LayerIPForwardV6, true}} {
 		allow := func(name string, m *wf.Match) {
 			rules = append(rules, &wf.Rule{
 				Name: "Hermes allow " + name + " " + fam.name, Layer: fam.layer, Sublayer: sublayerID,
@@ -200,6 +201,17 @@ func buildRules(c Config) ([]*wf.Rule, error) {
 		}
 		for _, p := range prefixes(c.TunLocal) {
 			allow("tunnel "+p.String(), &wf.Match{Field: wf.FieldIPLocalAddress, Op: wf.MatchTypeEqual, Value: p})
+		}
+		// sing-box turns IP forwarding on for the TUN adapter, and Windows
+		// then forwards the last SYN of a connection the tunnel leaves
+		// unanswered (a hung core) to the physical adapter. The connection
+		// was allowed above, forwarded packets pass only this layer.
+		for _, p := range prefixes(c.TunLocal) {
+			rules = append(rules, &wf.Rule{
+				Name: "Hermes block forwarded from tunnel " + p.String() + " " + fam.name, Layer: fam.forward, Sublayer: sublayerID,
+				Provider: providerID, Weight: weightBlock, Action: wf.ActionBlock,
+				Conditions: []*wf.Match{{Field: wf.FieldIPSourceAddress, Op: wf.MatchTypeEqual, Value: p}},
+			})
 		}
 		for _, id := range appIDs {
 			allow("app", &wf.Match{Field: wf.FieldALEAppID, Op: wf.MatchTypeEqual, Value: id})

@@ -17,7 +17,7 @@ import (
 // Bump only by hand after `go test -tags integration ./...` passes.
 const (
 	PinnedMinor  = "1.14"
-	PinnedSHA256 = "b838de45bd0b2e6ddbed1977e4745622f7dffab3b293807ff4c6b1b640fed909" // 1.14.1 windows-amd64 (1.14.4 was slow through the TUN)
+	PinnedSHA256 = "221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6" // 1.14.11 windows-amd64
 )
 
 var versionRe = regexp.MustCompile(`sing-box version (\d+\.\d+\.\d+\S*)`)

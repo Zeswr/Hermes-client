@@ -214,12 +214,7 @@ func withAddress(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	settings, _ := o["settings"].(map[string]any)
-	vnext, _ := settings["vnext"].([]any)
-	if len(vnext) == 0 {
-		return raw, nil
-	}
-	server, _ := vnext[0].(map[string]any)
-	host, _ := server["address"].(string)
+	host, _ := settings["address"].(string) // flat: SplitXray (upToDate)
 	if host == "" || net.ParseIP(host) != nil {
 		return raw, nil
 	}
@@ -227,7 +222,7 @@ func withAddress(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, i18n.E("could not resolve %s: %w", "не удалось узнать адрес %s: %w", host, err)
 	}
-	server["address"] = ip
+	settings["address"] = ip
 	if stream, ok := o["streamSettings"].(map[string]any); ok {
 		for _, k := range []string{"tlsSettings", "realitySettings"} {
 			if t, ok := stream[k].(map[string]any); ok {

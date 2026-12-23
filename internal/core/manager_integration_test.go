@@ -179,14 +179,15 @@ func TestCheckRejects(t *testing.T) {
 
 func TestStartFailure(t *testing.T) {
 	m := newTestManager(t)
-	// passes `check`, fails when services start
-	cfg := strings.Replace(mixedConfig, `"final": "direct"`, `"final": "nope"`, 1)
+	// passes `check`, fails when services start: an address of no interface
+	// (a missing final tag fails `check` since 1.14.8)
+	cfg := strings.Replace(mixedConfig, `"listen": "127.0.0.1"`, `"listen": "192.0.2.1"`, 1)
 	err := start(t, m, cfg)
 	var ce *ConfigError
 	if !errors.As(err, &ce) {
 		t.Fatalf("want *ConfigError, got %v", err)
 	}
-	if ce.Stage != StageStart || !strings.Contains(ce.Message, "nope") {
+	if ce.Stage != StageStart || !strings.Contains(ce.Message, "192.0.2.1") {
 		t.Fatalf("got %+v", ce)
 	}
 	t.Log(ce.Error())

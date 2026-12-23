@@ -53,7 +53,7 @@ func (a *API) OpenReleasePage(url string) error {
 	if len(url) < len(prefix) || !strings.EqualFold(url[:len(prefix)], prefix) {
 		return nil
 	}
-	return a.app.Browser.OpenURL(url)
+	return openURL(url)
 }
 
 // InstallUpdate downloads the newer Hermes, then quits into it: the core

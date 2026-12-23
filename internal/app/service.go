@@ -217,8 +217,15 @@ func (s *Service) autoRefresh() {
 func (s *Service) fetch(ctx context.Context, link string) (*subscription.Fetched, error) {
 	s.mu.Lock()
 	set, noTUN := s.p.SubSettings, s.noTUNLocked()
+	if s.p.DeviceID == "" {
+		s.p.DeviceID = subscription.NewDeviceID()
+		if err := s.st.save(s.p); err != nil {
+			s.p.DeviceID = "" // an ID that isn't kept would be a new device each time
+		}
+	}
+	id := s.p.DeviceID
 	s.mu.Unlock()
-	o := subscription.FetchOptions{UserAgent: set.Agent()}
+	o := subscription.FetchOptions{UserAgent: set.Agent(), DeviceID: id}
 	if set.Direct && s.running() && !noTUN {
 		o.Dial = directDialer()
 	}

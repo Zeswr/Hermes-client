@@ -59,6 +59,9 @@ type state struct {
 	Chains        []chain          `json:"chains,omitempty"`     // chains.go
 	// SubSettings: auto-update, how subscriptions are downloaded
 	SubSettings subscription.Settings `json:"sub_settings,omitzero"`
+	// DeviceID: this installation's x-hwid (subscription.NewDeviceID),
+	// made before the first download; never in a backup
+	DeviceID string `json:"device_id,omitempty"`
 	// CustomLists: the user's own lists, list:name in rules
 	CustomLists []config.CustomList `json:"custom_lists,omitempty"`
 	// GroupOrder: the groups' IDs in the order the user put them
@@ -415,8 +418,15 @@ func addSubscription(input, fileName string, refresh bool) error {
 func fetch(ctx context.Context, link string) (*subscription.Fetched, error) {
 	mu.Lock()
 	set := st.SubSettings
+	if st.DeviceID == "" {
+		st.DeviceID = subscription.NewDeviceID()
+		if err := st.save(); err != nil {
+			st.DeviceID = "" // an ID that isn't kept would be a new device each time
+		}
+	}
+	id := st.DeviceID
 	mu.Unlock()
-	o := subscription.FetchOptions{UserAgent: set.Agent()}
+	o := subscription.FetchOptions{UserAgent: set.Agent(), DeviceID: id}
 	if h, err := plat.getHost(); set.Direct && err == nil {
 		d := &net.Dialer{Timeout: 15 * time.Second, Control: func(_, _ string, c syscall.RawConn) error {
 			var perr error

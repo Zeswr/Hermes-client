@@ -24,7 +24,7 @@ func main() {
 		if err := killswitch.Disable(); err != nil {
 			fatal(err)
 		}
-		gui.InfoBox("Hermes", "Kill switch removed: the internet is unblocked.\nKill switch снят: интернет разблокирован.")
+		gui.InfoBox("Hermes", "Kill switch removed: the internet is unblocked.")
 		return
 	}
 	exe, err := os.Executable()

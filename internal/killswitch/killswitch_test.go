@@ -24,7 +24,7 @@ func TestBuildRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var blocks, allowsV4, allowsV6 int
+	var blocks, forwards, allowsV4, allowsV6 int
 	names := map[string]bool{}
 	for _, r := range rules {
 		names[r.Name] = true
@@ -33,6 +33,13 @@ func TestBuildRules(t *testing.T) {
 		}
 		switch r.Action {
 		case wf.ActionBlock:
+			if r.Layer == wf.LayerIPForwardV4 || r.Layer == wf.LayerIPForwardV6 {
+				forwards++
+				if len(r.Conditions) != 1 || r.Conditions[0].Field != wf.FieldIPSourceAddress {
+					t.Errorf("%s must match only the tunnel's own addresses", r.Name)
+				}
+				continue
+			}
 			blocks++
 			if len(r.Conditions) != 0 || r.Weight >= weightAllow {
 				t.Errorf("block rule %s must be unconditional and outweighed", r.Name)
@@ -47,6 +54,9 @@ func TestBuildRules(t *testing.T) {
 	}
 	if blocks != 2 {
 		t.Errorf("want one block rule per family, got %d", blocks)
+	}
+	if forwards != 2 {
+		t.Errorf("want one forward rule per tunnel address, got %d", forwards)
 	}
 	for _, want := range []string{
 		"Hermes allow loopback v4", "Hermes allow LAN 192.168.0.0/16 v4", "Hermes allow LAN fe80::/10 v6",

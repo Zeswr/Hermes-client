@@ -2,8 +2,10 @@ package subscription
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"hermes/internal/i18n"
@@ -71,6 +73,9 @@ func Label(n Node) string {
 		} `json:"tls"`
 		Xray *struct {
 			Settings struct {
+				Encryption string `json:"encryption"`
+				Flow       string `json:"flow"`
+				// servers saved by 1.1.0 and earlier
 				Vnext []struct {
 					Users []struct {
 						Encryption string `json:"encryption"`
@@ -110,6 +115,12 @@ func Label(n Node) string {
 		if sec := o.Xray.Stream.Security; security == "" && sec != "" && sec != "none" {
 			security = sec
 		}
+		if e := o.Xray.Settings.Encryption; e != "" && e != "none" {
+			enc = true
+		}
+		if flow == "" {
+			flow = o.Xray.Settings.Flow
+		}
 		for _, v := range o.Xray.Settings.Vnext {
 			for _, u := range v.Users {
 				enc = enc || (u.Encryption != "" && u.Encryption != "none")
@@ -138,18 +149,20 @@ func Label(n Node) string {
 // xrayVLESS builds the Xray outbound of a vless:// link. enc is the VLESS
 // Encryption key, already checked ("" for none).
 func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (json.RawMessage, []string, error) {
-	user := map[string]any{"id": uuid, "encryption": "none"}
+	// flat: Xray 26.12.22 refuses the nested "vnext"
+	settings := map[string]any{"address": server, "port": port, "id": uuid, "encryption": "none"}
 	if enc != "" {
-		user["encryption"] = enc
+		settings["encryption"] = enc
 	}
 	switch flow {
 	case "":
 	case "xtls-rprx-vision", "xtls-rprx-vision-udp443":
-		user["flow"] = flow
+		settings["flow"] = flow
 	default:
 		return nil, nil, i18n.E("vless: flow %q is not supported", "vless: flow %q не поддерживается", flow)
 	}
 
+	var warns []string
 	stream := map[string]any{}
 	fp := cmpOr(l.get("fp"), "chrome")
 	var alpn []string
@@ -164,8 +177,22 @@ func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (jso
 		if len(alpn) > 0 {
 			tls["alpn"] = alpn
 		}
-		if isTrue(l.get("allowInsecure", "insecure")) {
-			tls["allowInsecure"] = true
+		// Xray dropped allowInsecure (it refuses to start with it): a
+		// self-signed server is trusted by its certificate's SHA-256 (pcs)
+		// or by a name the certificate has (vcn)
+		pcs, err := certPins(l.get("pcs", "pinnedPeerCertSha256"))
+		if err != nil {
+			return nil, nil, err
+		}
+		if pcs != "" {
+			tls["pinnedPeerCertSha256"] = pcs
+		}
+		if vcn := l.get("vcn", "verifyPeerCertByName"); vcn != "" {
+			tls["verifyPeerCertByName"] = vcn
+		}
+		if pcs == "" && isTrue(l.get("allowInsecure", "insecure")) {
+			warns = append(warns, i18n.T("Xray no longer skips the certificate check (allowInsecure): a self-signed server needs pcs (its certificate's SHA-256) in the link",
+				"Xray больше не отключает проверку сертификата (allowInsecure): самоподписанному серверу нужен pcs (SHA-256 сертификата) в ссылке"))
 		}
 		stream["security"], stream["tlsSettings"] = "tls", tls
 	case "reality":
@@ -182,7 +209,6 @@ func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (jso
 		return nil, nil, i18n.E("vless: security=%s is not supported", "vless: security=%s не поддерживается", l.get("security"))
 	}
 
-	var warns []string
 	host, path := l.get("host"), l.get("path")
 	switch typ := l.get("type"); typ {
 	case "", "tcp", "raw":
@@ -236,9 +262,8 @@ func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (jso
 	}
 
 	raw, err := json.Marshal(map[string]any{
-		"protocol": "vless",
-		"settings": map[string]any{"vnext": []any{map[string]any{
-			"address": server, "port": port, "users": []any{user}}}},
+		"protocol":       "vless",
+		"settings":       settings,
 		"streamSettings": stream,
 	})
 	return raw, warns, err
@@ -309,4 +334,54 @@ func xraySafe(v any) []string {
 	}
 	walk("", v)
 	return cut
+}
+
+// certPins checks pcs, certificate SHA-256 hashes (hex, colons allowed)
+// separated by commas, as Xray takes them.
+func certPins(pcs string) (string, error) {
+	for v := range strings.SplitSeq(pcs, ",") {
+		v = strings.ReplaceAll(strings.TrimSpace(v), ":", "")
+		if b, err := hex.DecodeString(v); v != "" && (err != nil || len(b) != 32) {
+			return "", i18n.E("invalid pcs (certificate SHA-256): %q", "неверный pcs (SHA-256 сертификата): %q", truncate(v))
+		}
+	}
+	return strings.TrimSpace(pcs), nil
+}
+
+// xrayHysteria2 is the Xray outbound of a Hysteria2 server (o, from its
+// link) whose certificate is pinned by its SHA-256 (pcs): obfuscation and
+// port hopping become Xray's finalmask.
+func xrayHysteria2(o *Outbound, pcs string) (json.RawMessage, error) {
+	tls := map[string]any{"alpn": []string{"h3"}, "pinnedPeerCertSha256": pcs}
+	if o.TLS != nil && o.TLS.ServerName != "" {
+		tls["serverName"] = o.TLS.ServerName
+	}
+	stream := map[string]any{"network": "hysteria", "security": "tls", "tlsSettings": tls,
+		"hysteriaSettings": map[string]any{"version": 2, "auth": o.Password}}
+	var udp []any
+	if ob := o.Obfs; ob != nil {
+		if len(ob.Password) < 4 {
+			return nil, errors.New(i18n.T("hysteria2: with pinSHA256 the obfs-password must be at least 4 characters (Xray runs the server)",
+				"hysteria2: с pinSHA256 obfs-password должен быть не короче 4 символов (сервер запускает Xray)"))
+		}
+		s := map[string]any{"password": ob.Password}
+		if ob.Type == "gecko" {
+			s["packetSize"] = fmt.Sprintf("%d-%d", ob.MinPacketSize, ob.MaxPacketSize)
+		}
+		udp = append(udp, map[string]any{"type": "salamander", "settings": s})
+	}
+	if len(o.ServerPorts) > 0 {
+		var ports []string
+		for _, r := range o.ServerPorts {
+			ports = append(ports, strings.Replace(r, ":", "-", 1))
+		}
+		udp = append(udp, map[string]any{"type": "udphop", "settings": map[string]any{
+			"mode": "intervalRemote", "remotePorts": strings.Join(ports, ",")}})
+	}
+	if len(udp) > 0 {
+		stream["finalmask"] = map[string]any{"udp": udp}
+	}
+	return json.Marshal(map[string]any{"protocol": "hysteria",
+		"settings":       map[string]any{"version": 2, "address": o.Server, "port": o.ServerPort},
+		"streamSettings": stream})
 }

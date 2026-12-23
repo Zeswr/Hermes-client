@@ -276,11 +276,11 @@ func (s *ifaceIter) Next() *libbox.NetworkInterface {
 
 // ---- not used on the TV ----
 
-func (p *platform) UseProcFS() bool { return false }
 func (p *platform) FindConnectionOwner(int32, string, int32, string, int32) (*libbox.ConnectionOwner, error) {
 	return nil, errors.ErrUnsupported
 }
 func (p *platform) UnderNetworkExtension() bool                              { return false }
+func (p *platform) UnderAppStore() bool                                      { return false }
 func (p *platform) IncludeAllNetworks() bool                                 { return false }
 func (p *platform) ReadWIFIState() *libbox.WIFIState                         { return nil }
 func (p *platform) ClearDNSCache()                                           {}

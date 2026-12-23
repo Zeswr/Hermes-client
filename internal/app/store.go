@@ -36,6 +36,9 @@ type Persisted struct {
 	Chains []Chain `json:"chains,omitempty"`
 	// SubSettings: auto-update, how subscriptions are downloaded.
 	SubSettings subscription.Settings `json:"sub_settings,omitzero"`
+	// DeviceID: this installation's x-hwid (subscription.NewDeviceID),
+	// made before the first download; never in a backup.
+	DeviceID string `json:"device_id,omitempty"`
 	// CustomLists: the user's own lists, list:name in rules.
 	CustomLists []config.CustomList `json:"custom_lists,omitempty"`
 	// ProxyOnly: no TUN, no kill switch; apps use the local proxy link.

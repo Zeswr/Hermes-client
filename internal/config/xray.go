@@ -90,7 +90,7 @@ func SplitXray(nodes []subscription.Node, exe, password string, preferXray bool,
 			return nil, nil, err
 		}
 		out[i].Outbound = socks
-		x.Servers = append(x.Servers, XrayServer{Tag: n.Tag, Port: p, Host: server, Outbound: o["xray"], Via: via})
+		x.Servers = append(x.Servers, XrayServer{Tag: n.Tag, Port: p, Host: server, Outbound: upToDate(o["xray"]), Via: via})
 		if via != "" && x.ViaPort == 0 {
 			if x.ViaPort, err = port(); err != nil {
 				return nil, nil, err
@@ -98,6 +98,45 @@ func SplitXray(nodes []subscription.Node, exe, password string, preferXray bool,
 		}
 	}
 	return out, x, nil
+}
+
+// upToDate rewrites what servers saved by earlier versions carry and Xray no
+// longer starts with: tlsSettings.allowInsecure (refused since 26.2) and the
+// nested settings.vnext of VLESS (since 26.12.22), now flat settings.
+func upToDate(raw json.RawMessage) json.RawMessage {
+	var o map[string]any
+	if json.Unmarshal(raw, &o) != nil {
+		return raw
+	}
+	changed := false
+	stream, _ := o["streamSettings"].(map[string]any)
+	tls, _ := stream["tlsSettings"].(map[string]any)
+	if _, ok := tls["allowInsecure"]; ok {
+		delete(tls, "allowInsecure")
+		changed = true
+	}
+	settings, _ := o["settings"].(map[string]any)
+	if vnext, _ := settings["vnext"].([]any); len(vnext) == 1 {
+		server, _ := vnext[0].(map[string]any)
+		users, _ := server["users"].([]any)
+		if len(users) == 1 {
+			flat := map[string]any{"address": server["address"], "port": server["port"]}
+			user, _ := users[0].(map[string]any)
+			for k, v := range user {
+				flat[k] = v
+			}
+			o["settings"] = flat
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(o)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // withoutXray drops the Xray part of servers sing-box runs (SplitXray does
@@ -144,9 +183,8 @@ func (x *Xray) Config() ([]byte, error) {
 			// to its server through the core's chain inbound, which sends
 			// this user out by the server before it in the chain
 			via := fmt.Sprintf("via-%d", i)
-			outbounds = append(outbounds, M{"tag": via, "protocol": "socks", "settings": M{"servers": []any{M{
-				"address": "127.0.0.1", "port": x.ViaPort,
-				"users": []any{M{"user": XrayViaUser(i), "pass": x.Password}}}}}})
+			outbounds = append(outbounds, M{"tag": via, "protocol": "socks", "settings": M{
+				"address": "127.0.0.1", "port": x.ViaPort, "user": XrayViaUser(i), "pass": x.Password}})
 			stream, _ := o["streamSettings"].(map[string]any)
 			if stream == nil {
 				stream = map[string]any{}

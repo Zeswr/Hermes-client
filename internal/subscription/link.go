@@ -257,8 +257,20 @@ func parseHysteria2(l *rawLink) (*Outbound, []string, error) {
 	}
 
 	o.TLS = &TLS{Enabled: true, ServerName: l.get("sni", "peer"), Insecure: isTrue(l.get("insecure", "allowInsecure"))}
-	if l.get("pinSHA256") != "" {
-		warns = append(warns, i18n.T("pinSHA256 is not supported and was skipped", "pinSHA256 не поддерживается и пропущен"))
+	// a certificate pinned by its SHA-256: sing-box pins only keys, Xray runs
+	// the server
+	if pin := l.get("pinSHA256", "pcs"); pin != "" {
+		pcs, err := certPins(pin)
+		if err != nil {
+			return nil, nil, err
+		}
+		x, err := xrayHysteria2(o, pcs)
+		if err != nil {
+			return nil, nil, err
+		}
+		only := true
+		o.Xray, o.XrayOnly = x, &only
+		o.TLS.Insecure = false
 	}
 	return o, warns, nil
 }
@@ -339,9 +351,13 @@ func parseVLESS(l *rawLink) (*Outbound, []string, error) {
 	x, xWarns, xErr := xrayVLESS(l, l.host, port, l.user, l.get("flow"), enc)
 	var o *Outbound
 	var warns []string
-	if enc != "" {
+	switch {
+	case enc != "":
 		err = i18n.E("vless: encryption=%s is not supported by sing-box", "vless: encryption=%s не поддерживается sing-box", truncate(enc))
-	} else {
+	case l.get("pcs", "pinnedPeerCertSha256") != "":
+		// a certificate trusted by its SHA-256: sing-box pins only keys
+		err = errors.New(i18n.T("vless: pcs (certificate pin) is not supported by sing-box", "vless: pcs (закреплённый сертификат) не поддерживается sing-box"))
+	default:
 		o, warns, err = singboxVLESS(l, port)
 	}
 	switch {

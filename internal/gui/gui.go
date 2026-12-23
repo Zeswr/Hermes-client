@@ -72,18 +72,17 @@ func Run(o Options) error {
 				// it can't start while this one runs, say so
 				if other := d.AdditionalData["exe"]; other != "" && !strings.EqualFold(other, ownExe()) {
 					app.Logf("another Hermes was started: %s", other)
-					go InfoBox("Hermes", "Hermes is already running from\n"+ownExe()+"\n\n"+
-						"To use the copy you started ("+other+"), quit this one (tray icon > Quit) and start that one again.\n\n"+
-						"Hermes уже запущен из\n"+ownExe()+"\n\n"+
-						"Чтобы работала запущенная копия ("+other+"), закройте этот Hermes (значок в трее > Выход) и запустите ту снова.")
+					go InfoBox("Hermes", i18n.F(
+						"Hermes is already running from\n%s\n\nTo use the copy you started (%s), quit this one (tray icon > Quit) and start that one again.",
+						"Hermes уже запущен из\n%s\n\nЧтобы работала запущенная копия (%s), закройте этот Hermes (значок в трее > Выход) и запустите ту снова.",
+						ownExe(), other))
 				}
 				// a running Hermes keeps its own flags: say so, or the debug
 				// log the user was asked for never appears
 				if slices.Contains(d.Args, "--debug-log") && o.App.DebugLog == "" {
-					go InfoBox("Hermes", "Hermes is already running without --debug-log.\n"+
-						"Quit it (tray icon > Quit), then start hermes.exe --debug-log again.\n\n"+
-						"Hermes уже запущен без --debug-log.\n"+
-						"Закройте его (значок в трее > Выход) и снова запустите hermes.exe --debug-log.")
+					go InfoBox("Hermes", i18n.T(
+						"Hermes is already running without --debug-log.\nQuit it (tray icon > Quit), then start hermes.exe --debug-log again.",
+						"Hermes уже запущен без --debug-log.\nЗакройте его (значок в трее > Выход) и снова запустите hermes.exe --debug-log."))
 				}
 			},
 		},
