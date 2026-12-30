@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"hermes/internal/clashapi"
 	"hermes/internal/config"
 	"hermes/internal/i18n"
+	"hermes/internal/subscription"
 	"hermes/internal/update"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -57,18 +59,20 @@ func (a *API) OpenReleasePage(url string) error {
 }
 
 // OpenSupport opens the support page of a subscription's service.
-func (a *API) OpenSupport(subID string) error {
-	return openHTTPS(a.svc.SupportLink(subID))
+func (a *API) OpenSupport(subID, shown string) error {
+	return openShown(a.svc.SupportLink(subID), shown)
 }
 
 // OpenMessageLink opens a link of the message of a subscription's service.
-func (a *API) OpenMessageLink(subID string, link int) error {
-	return openHTTPS(a.svc.MessageLink(subID, link))
+func (a *API) OpenMessageLink(subID string, link int, shown string) error {
+	return openShown(a.svc.MessageLink(subID, link), shown)
 }
 
-func openHTTPS(link string) error {
-	if link == "" {
-		return nil
+// openShown opens a service's link if it is the one the user was shown and
+// agreed to: a refresh meanwhile may have brought another.
+func openShown(link, shown string) error {
+	if link == "" || subscription.SupportLink(shown) != link {
+		return errors.New(i18n.T("the link has changed, try again", "ссылка изменилась, попробуйте ещё раз"))
 	}
 	return openURL(link)
 }

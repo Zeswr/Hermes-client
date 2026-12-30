@@ -281,6 +281,21 @@ function confirmClick(btn, action) {
   }, 3000);
 }
 
+// A link a service sent: where it leads is shown before it opens. The site's
+// name is as the browser takes it: look-alike letters show as xn--….
+function askLink(link, open) {
+  let host;
+  try { host = new URL(link).hostname; } catch { return; }
+  const d = $("link-dialog");
+  $("link-host").textContent = host;
+  $("link-url").textContent = link;
+  $("link-cancel").onclick = () => d.close();
+  $("link-copy").onclick = () => (d.close(), act(() => Clipboard.SetText(link), "toast.copied"));
+  $("link-open").onclick = () => (d.close(), act(open));
+  d.onclick = (ev) => ev.target === d && d.close(); // beside it
+  d.showModal();
+}
+
 // A message of the subscription's service; hidden, it stays so until the
 // service sends another one.
 const hiddenMessages = (() => {
@@ -300,7 +315,7 @@ function messageBox(id, text, links) {
     const a = el("a", "", label);
     a.href = "#";
     a.title = links[i];
-    a.onclick = (ev) => (ev.preventDefault(), act(() => api("OpenMessageLink", id, i)));
+    a.onclick = (ev) => (ev.preventDefault(), askLink(links[i], () => api("OpenMessageLink", id, i, links[i])));
     return a;
   };
   // the longest first: one link may begin another
@@ -358,7 +373,7 @@ function renderNodes(st) {
     head.onclick = toggle;
     head.onkeydown = (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), toggle());
     const refresh = () => act(() => api("RefreshSubscription", sub.id), "toast.subRefreshed");
-    const support = () => act(() => api("OpenSupport", sub.id));
+    const support = () => askLink(sub.info.support, () => api("OpenSupport", sub.id, sub.info.support));
     // the list may have been redrawn since the menu opened: the name as it is now
     const rename = () => {
       const now = [...box.children].find((b) => b.dataset.id === sub.id)?.querySelector(".sub-name");

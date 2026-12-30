@@ -362,3 +362,16 @@ details.adv[open] summary { margin-bottom: 8px; }
 .interval { display: flex; gap: 6px; align-items: center; }
 .interval input { width: 64px; text-align: right; }
 #s-tz-note.bad { color: var(--bad); }
+
+/* where a service's link leads */
+#link-dialog {
+  width: min(400px, calc(100vw - 40px)); padding: 18px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--surface); color: var(--text);
+}
+#link-dialog::backdrop { background: rgb(0 0 0 / 0.65); }
+.link-host { margin-top: 12px; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.link-url {
+  margin-top: 6px; max-height: 110px; overflow-y: auto; overflow-wrap: anywhere;
+  font-family: var(--mono); font-size: 11px; color: var(--muted); user-select: text;
+}
+.link-actions { display: flex; justify-content: flex-end; gap: 18px; margin-top: 16px; }

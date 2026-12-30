@@ -624,9 +624,38 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
         text.setSpan(new android.text.style.ClickableSpan() {
             @Override
             public void onClick(View v) {
-                openLink(link);
+                askLink(link);
             }
         }, from, to, 0);
+    }
+
+    /** A link a service sent: where it leads is shown before it opens. */
+    private void askLink(String link) {
+        String host = android.net.Uri.parse(link).getHost();
+        if (host == null) return;
+        try { // as the browser takes it: look-alike letters show as xn--…
+            host = java.net.IDN.toASCII(host);
+        } catch (IllegalArgumentException e) { // not a name: as it is
+        }
+        LinearLayout box = ui.vertical();
+        box.setPadding(ui.dp(24), ui.dp(12), ui.dp(24), 0);
+        TextView site = ui.text(host, 18, TEXT);
+        site.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        site.setTextDirection(View.TEXT_DIRECTION_LTR);
+        box.addView(site);
+        TextView full = ui.mono(link, 12, MUTED);
+        full.setTextDirection(View.TEXT_DIRECTION_LTR);
+        full.setPadding(0, ui.dp(8), 0, 0);
+        box.addView(full);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(box);
+        new AlertDialog.Builder(this)
+                .setTitle(L.t("Открыть сайт?", "Open the site?"))
+                .setView(scroll)
+                .setPositiveButton(L.t("Открыть", "Open"), (d, w) -> openLink(link))
+                .setNegativeButton(L.t("Отмена", "Cancel"), null)
+                .setNeutralButton(L.t("Копировать", "Copy"), (d, w) -> copy(link))
+                .show();
     }
 
     private void openLink(String link) {
@@ -653,7 +682,7 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
                 toast(L.t("Обновляю…", "Refreshing…"));
                 run(() -> Mobile.refreshSubscription(id), L.t("Подписка обновлена", "Subscription refreshed"));
             } else if (item.getItemId() == 5) {
-                openLink(support);
+                askLink(support);
             } else if (item.getItemId() == 3) {
                 copy(sub.optString("url"));
             } else if (item.getItemId() == 4) {
