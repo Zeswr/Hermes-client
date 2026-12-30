@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 
 	"hermes/internal/config"
@@ -117,6 +119,15 @@ func tunPrefixes(cfg []byte) []netip.Prefix {
 }
 
 func (s *Service) enableKillSwitch(cfg []byte) error {
+	s.ksMu.Lock()
+	defer s.ksMu.Unlock()
+	return s.enableKillSwitchLocked(cfg)
+}
+
+// enableKillSwitchLocked: ksMu is held. Rules in place that are the same stay
+// as they are, and so does the list of programs in the folders of direct
+// rules, which may take seconds to make: it is made again meanwhile.
+func (s *Service) enableKillSwitchLocked(cfg []byte) error {
 	s.mu.Lock()
 	noTUN := s.noTUNLocked()
 	s.mu.Unlock()
@@ -125,16 +136,65 @@ func (s *Service) enableKillSwitch(cfg []byte) error {
 	}
 	s.mu.Lock()
 	kc, folders := s.killSwitchConfigLocked(cfg)
+	active := s.ksActive
 	s.mu.Unlock()
-	kc.DirectApps = append(kc.DirectApps, exesIn(folders)...)
-	if err := killswitch.Enable(kc); err != nil {
-		return i18n.E("the kill switch could not be turned on, not connecting: %w",
-			"не удалось включить kill switch, подключение отменено: %w", err)
+	if len(folders) > 0 {
+		if s.ksExes != nil && slices.Equal(s.ksFolders, folders) {
+			go s.rescanFolders(folders)
+		} else {
+			s.ksFolders, s.ksExes = folders, append([]string{}, exesIn(folders)...)
+		}
+		kc.DirectApps = append(kc.DirectApps, s.ksExes...)
+	}
+	kc.DirectApps = existing(kc.DirectApps)
+	same := false
+	if active && s.ksRun != nil && reflect.DeepEqual(*s.ksRun, kc) {
+		same, _ = killswitch.Enabled()
+	}
+	if !same {
+		s.ksRun = nil
+		if err := killswitch.Enable(kc); err != nil {
+			return i18n.E("the kill switch could not be turned on, not connecting: %w",
+				"не удалось включить kill switch, подключение отменено: %w", err)
+		}
+		s.ksRun = &kc
 	}
 	s.mu.Lock()
 	s.ksActive, s.ksCfg = true, cfg
 	s.mu.Unlock()
 	return nil
+}
+
+// existing are the programs that are there: Windows makes rules only for
+// those, so one installed since the last time makes the rules other ones.
+func existing(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// rescanFolders lists the programs again; new ones get their rules, if the
+// kill switch is still on.
+func (s *Service) rescanFolders(folders []string) {
+	exes := append([]string{}, exesIn(folders)...)
+	s.ksMu.Lock()
+	defer s.ksMu.Unlock()
+	if !slices.Equal(s.ksFolders, folders) || slices.Equal(s.ksExes, exes) {
+		return
+	}
+	s.ksExes = nil // the next connect lists them, unless the rules are made now
+	s.mu.Lock()
+	active, cfg := s.ksActive, s.ksCfg
+	s.mu.Unlock()
+	if active && cfg != nil {
+		if err := s.enableKillSwitchLocked(cfg); err != nil {
+			Logf("kill switch: %v", err)
+		}
+	}
 }
 
 // refreshKillSwitch replaces the rules for the running config after a
@@ -153,6 +213,9 @@ func (s *Service) disableKillSwitch() error {
 	if !s.opts.KillSwitch {
 		return nil
 	}
+	s.ksMu.Lock()
+	defer s.ksMu.Unlock()
+	s.ksRun = nil
 	if err := killswitch.Disable(); err != nil {
 		return i18n.E("the kill switch could not be turned off: %w", "не удалось снять kill switch: %w", err)
 	}

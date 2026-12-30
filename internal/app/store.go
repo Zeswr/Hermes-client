@@ -29,6 +29,10 @@ type Persisted struct {
 	OldSubUpdated time.Time            `json:"subscription_updated,omitzero"`
 	// WasConnected makes an autostart launch reconnect.
 	WasConnected bool `json:"was_connected"`
+	// TunTurn numbers the TUN adapter's name; TunLeft: the last core did not
+	// stop by itself, so the next one takes another name (tunname.go).
+	TunTurn int  `json:"tun_turn,omitempty"`
+	TunLeft bool `json:"tun_left,omitempty"`
 	// Countries: exit country of each server (by nodeKey) as Cloudflare
 	// saw it on the last ping test, "DE".
 	Countries map[string]string `json:"countries,omitempty"`
@@ -37,8 +41,12 @@ type Persisted struct {
 	// SubSettings: auto-update, how subscriptions are downloaded.
 	SubSettings subscription.Settings `json:"sub_settings,omitzero"`
 	// DeviceID: this installation's x-hwid (subscription.NewDeviceID),
-	// made before the first download; never in a backup.
+	// made on the first start; a backup returns it on Windows only.
 	DeviceID string `json:"device_id,omitempty"`
+	// DeviceSecret makes the subscriptions' own IDs; never sent.
+	DeviceSecret string `json:"device_secret,omitempty"`
+	// Moved: new hosts of subscriptions, until the user is told (TakeNotice).
+	Moved []string `json:"moved,omitempty"`
 	// CustomLists: the user's own lists, list:name in rules.
 	CustomLists []config.CustomList `json:"custom_lists,omitempty"`
 	// ProxyOnly: no TUN, no kill switch; apps use the local proxy link.
@@ -49,6 +57,12 @@ type Persisted struct {
 	// TZRestore is Windows' own one, kept while it is changed.
 	TZSync    bool   `json:"tz_sync,omitempty"`
 	TZRestore string `json:"tz_restore,omitempty"`
+	// RegionSync: Windows takes the server's country while connected;
+	// RegionRestore is Windows' own one and RegionSet the one it has instead,
+	// kept while it is changed.
+	RegionSync    bool   `json:"region_sync,omitempty"`
+	RegionRestore string `json:"region_restore,omitempty"`
+	RegionSet     string `json:"region_set,omitempty"`
 	// LogFile: the journal is written to data\hermes.log too.
 	LogFile bool `json:"log_file,omitempty"`
 }

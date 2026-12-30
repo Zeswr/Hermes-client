@@ -56,6 +56,23 @@ func (a *API) OpenReleasePage(url string) error {
 	return openURL(url)
 }
 
+// OpenSupport opens the support page of a subscription's service.
+func (a *API) OpenSupport(subID string) error {
+	return openHTTPS(a.svc.SupportLink(subID))
+}
+
+// OpenMessageLink opens a link of the message of a subscription's service.
+func (a *API) OpenMessageLink(subID string, link int) error {
+	return openHTTPS(a.svc.MessageLink(subID, link))
+}
+
+func openHTTPS(link string) error {
+	if link == "" {
+		return nil
+	}
+	return openURL(link)
+}
+
 // InstallUpdate downloads the newer Hermes, then quits into it: the core
 // stops, the files are replaced and the new hermes.exe starts (and connects
 // again if Hermes was connected).
@@ -105,9 +122,21 @@ func (a *API) DeleteCustomList(name string) error    { return a.svc.DeleteCustom
 func (a *API) SetProxyOnly(on bool) error            { return a.svc.SetProxyOnly(on) }
 func (a *API) SetDNS(remote, direct string) error    { return a.svc.SetDNS(remote, direct) }
 func (a *API) SetTimeZoneSync(on bool) error         { return a.svc.SetTimeZoneSync(on) }
+func (a *API) SetRegionSync(on bool) error           { return a.svc.SetRegionSync(on) }
 func (a *API) SetSubSettings(auto bool, minutes int, direct bool, userAgent string) error {
 	return a.svc.SetSubSettings(auto, minutes, direct, userAgent)
 }
+
+// TakeNotice waits until the user can see it: Hermes often sits in the tray.
+func (a *API) TakeNotice() string {
+	if a.window == nil || !a.window.IsVisible() || a.window.IsMinimised() {
+		return ""
+	}
+	return a.svc.TakeNotice()
+}
+func (a *API) SetDevice(send bool, model string) error         { return a.svc.SetDevice(send, model) }
+func (a *API) SetOwnDevice(on bool) error                      { return a.svc.SetOwnDevice(on) }
+func (a *API) NewDeviceName(twoWords bool) error               { return a.svc.NewDeviceName(twoWords) }
 func (a *API) DeleteChain(name string) error                   { return a.svc.DeleteChain(name) }
 func (a *API) EditChain(name string, hops []app.NodeRef) error { return a.svc.EditChain(name, hops) }
 func (a *API) AddChain(hops []app.NodeRef) error               { return a.svc.AddChain(hops) }

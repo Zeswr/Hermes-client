@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net"
 	"os/exec"
 	"sync"
 	"time"
@@ -55,7 +54,7 @@ func StartSidecar(ctx context.Context, bin string, args []string, config []byte,
 
 	deadline := time.NewTimer(10 * time.Second)
 	defer deadline.Stop()
-	tick := time.NewTicker(100 * time.Millisecond)
+	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
@@ -77,11 +76,9 @@ func StartSidecar(ctx context.Context, bin string, args []string, config []byte,
 
 func allListen(addrs []string) bool {
 	for _, a := range addrs {
-		c, err := net.DialTimeout("tcp", a, 300*time.Millisecond)
-		if err != nil {
+		if !dialOK(a) {
 			return false
 		}
-		c.Close()
 	}
 	return true
 }

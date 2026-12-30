@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"hermes/internal/config"
 	"strings"
 	"testing"
 )
@@ -204,8 +205,20 @@ func TestEditNode(t *testing.T) {
 	if err := s.SelectNode(chainsID, "gRPC → Germany"); err != nil {
 		t.Fatal(err)
 	}
+	rule := func(sub, tag string) config.RouteRule {
+		return config.RouteRule{Name: tag, Enabled: true, Action: config.ActionServer, Network: "udp", Server: &config.ServerRef{Sub: sub, Tag: tag}}
+	}
+	id, err := s.SaveProfile(config.Profile{Name: "p", Rules: []config.RouteRule{rule(manualID, "gRPC"), rule(chainsID, "gRPC → Germany")}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.EditNode(manualID, "gRPC", "socks5://1.2.3.4:1080#Germany"); err != nil {
 		t.Fatal(err)
+	}
+	for _, p := range s.Status().Profiles { // rules follow the new names
+		if p.ID == id && (p.Rules[0].Server.Tag != "Germany 2" || p.Rules[1].Server.Tag != "Germany 2 → Germany") {
+			t.Fatalf("rules %+v %+v", p.Rules[0].Server, p.Rules[1].Server)
+		}
 	}
 	st := s.Status()
 	if st.Subs[0].Nodes[0].Tag != "Germany" || st.Subs[0].Nodes[1].Tag != "Germany 2" || st.Subs[0].Nodes[1].Type != "socks" {

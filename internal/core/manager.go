@@ -35,6 +35,9 @@ type Options struct {
 	StopTimeout  time.Duration // graceful stop before Kill, default 1.5s
 	OnState      func(State, error)
 	OnLog        func(line string)
+	// Check checks a config before the start and returns the one to run;
+	// default: CheckConfig, unchanged.
+	Check func(ctx context.Context, config []byte) ([]byte, error)
 }
 
 // Manager owns exactly one sing-box child process. It only ever signals or
@@ -139,7 +142,12 @@ func (m *Manager) Start(ctx context.Context, config []byte) error {
 	// The config holds server passwords: it goes to the core over stdin and
 	// is never written to disk. Remove a file left by earlier versions.
 	_ = os.Remove(filepath.Join(m.opts.WorkDir, "config.json"))
-	if err := CheckConfig(ctx, m.opts.Binary, config, m.opts.WorkDir); err != nil {
+	if m.opts.Check != nil {
+		var err error
+		if config, err = m.opts.Check(ctx, config); err != nil {
+			return fail(err)
+		}
+	} else if err := CheckConfig(ctx, m.opts.Binary, config, m.opts.WorkDir); err != nil {
 		return fail(err)
 	}
 
@@ -154,6 +162,7 @@ func (m *Manager) Start(ctx context.Context, config []byte) error {
 		}
 	}}
 	m.logs.reset()
+	last := LastAddr(config)
 	var cmd *exec.Cmd
 	err := retryLocked(func() error {
 		cmd = exec.Command(m.opts.Binary, "run", "--disable-color", "-c", "stdin", "-D", m.opts.WorkDir)
@@ -182,14 +191,20 @@ func (m *Manager) Start(ctx context.Context, config []byte) error {
 		close(exited)
 	}()
 
-	return m.waitReady(ctx, cmd, exited, started, ReadyAddr(config))
+	return m.waitReady(ctx, cmd, exited, started, last, ReadyAddr(config))
 }
 
-func (m *Manager) waitReady(ctx context.Context, cmd *exec.Cmd, exited <-chan struct{}, started *atomic.Bool, addr string) error {
+// settle: Windows loses the packets of the first moments after the TUN's
+// routes appear (up to 80 ms were seen), and an app waits a second to send
+// one again.
+const settle = 120 * time.Millisecond
+
+func (m *Manager) waitReady(ctx context.Context, cmd *exec.Cmd, exited <-chan struct{}, started *atomic.Bool, last, addr string) error {
 	begin := time.Now()
+	var up time.Time // when the last step of the start was seen
 	deadline := time.NewTimer(m.opts.ReadyTimeout)
 	defer deadline.Stop()
-	tick := time.NewTicker(100 * time.Millisecond)
+	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 
 	for {
@@ -211,7 +226,10 @@ func (m *Manager) waitReady(ctx context.Context, cmd *exec.Cmd, exited <-chan st
 			return err
 		case <-tick.C:
 			elapsed := time.Since(begin)
-			ready := started.Load() ||
+			if up.IsZero() && (started.Load() || last != "" && dialOK(last)) {
+				up = time.Now()
+			}
+			ready := (!up.IsZero() && time.Since(up) >= settle) ||
 				(addr != "" && elapsed > time.Second && dialOK(addr)) ||
 				(addr == "" && elapsed > 2*time.Second)
 			if !ready {
@@ -360,8 +378,11 @@ func retryLocked(fn func() error) error {
 	return err
 }
 
+// dialOK: a local port accepts connections. Windows tries a closed one again
+// and again, for the whole timeout, so that is short: an open one answers at
+// once.
 func dialOK(addr string) bool {
-	c, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+	c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
 	if err != nil {
 		return false
 	}

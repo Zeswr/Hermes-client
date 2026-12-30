@@ -130,11 +130,22 @@ var ssMethods = map[string]bool{
 
 func shadowsocks(l *rawLink, method, password string) (*Outbound, []string, error) {
 	method = strings.ToLower(method)
+	switch method { // Xray's names of them
+	case "chacha20-poly1305":
+		method = "chacha20-ietf-poly1305"
+	case "xchacha20-poly1305":
+		method = "xchacha20-ietf-poly1305"
+	}
 	if !ssMethods[method] {
 		return nil, nil, i18n.E("shadowsocks: method %q is not supported", "shadowsocks: метод %q не поддерживается", method)
 	}
 	if password == "" && method != "none" {
 		return nil, nil, errors.New(i18n.T("shadowsocks: the link has no password", "shadowsocks: в ссылке нет пароля"))
+	}
+	if strings.HasPrefix(method, "2022-") {
+		if err := checkSS2022(method, password); err != nil {
+			return nil, nil, err
+		}
 	}
 	port, err := parsePort(l.port)
 	if err != nil {
@@ -147,6 +158,11 @@ func shadowsocks(l *rawLink, method, password string) (*Outbound, []string, erro
 		switch name {
 		case "obfs-local", "simple-obfs":
 			name = "obfs-local"
+			for _, v := range strings.Split(opts, ";") {
+				if m, ok := strings.CutPrefix(v, "obfs="); ok && m != "http" && m != "tls" {
+					return nil, nil, i18n.E("shadowsocks: obfs=%s is not supported", "shadowsocks: obfs=%s не поддерживается", m)
+				}
+			}
 		case "v2ray-plugin":
 		default:
 			return nil, nil, i18n.E("shadowsocks: plugin %q is not supported", "shadowsocks: плагин %q не поддерживается", name)
@@ -199,7 +215,7 @@ func vmess(l *rawLink, uuid string, port int, cipher string, alterID int) (*Outb
 	switch cipher = strings.ToLower(cipher); cipher {
 	case "":
 		cipher = "auto"
-	case "auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305", "aes-128-ctr":
+	case "auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305":
 	default:
 		return nil, nil, i18n.E("vmess: cipher %q is not supported", "vmess: шифр %q не поддерживается", cipher)
 	}
@@ -268,6 +284,9 @@ func parseVMessJSON(data []byte, name string) (*Outbound, []string, error) {
 func parseTUIC(l *rawLink) (*Outbound, []string, error) {
 	if l.user == "" || l.pass == "" {
 		return nil, nil, errors.New(i18n.T("tuic: the link needs uuid:password", "tuic: в ссылке нужен uuid:пароль"))
+	}
+	if !isUUID(l.user) {
+		return nil, nil, i18n.E("tuic: invalid uuid %q", "tuic: неверный uuid %q", truncate(l.user))
 	}
 	port, err := parsePort(cmpOr(l.port, "443"))
 	if err != nil {

@@ -27,6 +27,8 @@ type backupFile struct {
 	SubSettings   *subscription.Settings `json:"sub_settings,omitempty"`
 	CustomLists   []config.CustomList    `json:"custom_lists,omitempty"`
 	GroupOrder    []string               `json:"group_order,omitempty"`
+	// Device: x-hwid (nil in older files)
+	Device *subscription.Device `json:"device,omitempty"`
 	// DNS servers (nil in older files: the current ones stay)
 	RemoteDNS *string `json:"remote_dns,omitempty"`
 	DirectDNS *string `json:"direct_dns,omitempty"`
@@ -40,7 +42,11 @@ type backupSub struct {
 	Updated time.Time              `json:"updated"`
 	Info    *subscription.UserInfo `json:"info,omitempty"`
 	Ordered bool                   `json:"ordered,omitempty"`
+	// DeviceID: its own x-hwid, if any
+	DeviceID string `json:"device_id,omitempty"`
 }
+
+const deviceOS = "windows"
 
 // ExportAll is the file's content. Complete sing-box configs are left out:
 // the phone can't run them.
@@ -51,13 +57,13 @@ func (s *Service) ExportAll() string {
 	b := backupFile{Hermes: 1, SelSub: s.p.SelectedSub, SelNode: s.p.SelectedNode, Chains: s.p.Chains,
 		Profiles: s.p.Profiles, ActiveProfile: s.p.ActiveProfile, Language: s.p.Language, SubSettings: &set,
 		CustomLists: s.p.CustomLists, GroupOrder: s.p.GroupOrder,
-		RemoteDNS: &s.p.Settings.RemoteDNS, DirectDNS: &s.p.Settings.DirectDNS}
+		Device: &subscription.Device{OS: deviceOS, ID: s.p.DeviceID, Secret: s.p.DeviceSecret}, RemoteDNS: &s.p.Settings.RemoteDNS, DirectDNS: &s.p.Settings.DirectDNS}
 	for _, x := range s.p.Subs {
 		if x.Result == nil || x.full() {
 			continue
 		}
 		b.Subs = append(b.Subs, backupSub{ID: x.ID, Name: x.Name, URL: x.URL, Nodes: x.Result.Nodes,
-			Updated: x.Updated, Info: x.Info, Ordered: x.Ordered})
+			Updated: x.Updated, Info: x.Info, Ordered: x.Ordered, DeviceID: x.DeviceID})
 	}
 	data, _ := json.MarshalIndent(b, "", "  ")
 	return string(data)
@@ -93,7 +99,7 @@ func (s *Service) ImportAll(text string) error {
 				kind = subscription.KindOutbounds
 			}
 		}
-		subs = append(subs, Sub{ID: x.ID, Name: x.Name, URL: x.URL, Updated: x.Updated, Info: x.Info, Ordered: x.Ordered,
+		subs = append(subs, Sub{ID: x.ID, Name: x.Name, URL: x.URL, Updated: x.Updated, Info: x.Info, Ordered: x.Ordered, DeviceID: x.DeviceID,
 			Result: &subscription.Result{Kind: kind, Nodes: x.Nodes}})
 	}
 	s.mu.Lock()
@@ -111,7 +117,25 @@ func (s *Service) ImportAll(text string) error {
 		i18n.Set(b.Language)
 	}
 	if b.SubSettings != nil {
+		old := s.p.SubSettings
 		s.p.SubSettings = *b.SubSettings
+		if b.Device == nil { // the file knows nothing of these
+			s.p.SubSettings.HideDevice, s.p.SubSettings.OwnDevice = old.HideDevice, old.OwnDevice
+		}
+		if !b.Device.For(deviceOS) { // another device: this one keeps its name
+			s.p.SubSettings.DeviceModel = old.DeviceModel
+		}
+	}
+	if b.Device.For(deviceOS) {
+		s.p.DeviceID = b.Device.ID
+		if b.Device.Secret != "" {
+			s.p.DeviceSecret = b.Device.Secret
+		}
+	}
+	for i, x := range s.p.Subs {
+		if x.DeviceID != "" {
+			s.p.Subs[i].DeviceID = b.Device.OwnID(deviceOS, x.DeviceID, s.deviceSecretLocked(), x.URL)
+		}
 	}
 	s.p.CustomLists, s.p.GroupOrder = b.CustomLists, b.GroupOrder
 	if b.RemoteDNS != nil {

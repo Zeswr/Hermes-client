@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -133,5 +134,134 @@ func TestXrayFlatSettings(t *testing.T) {
 	if vless["vnext"] != nil || vless["address"] != "h" || vless["port"] != 443.0 || vless["id"] != "u" ||
 		vless["encryption"] != "e" || vless["flow"] != "f" {
 		t.Errorf("vless %v", vless)
+	}
+}
+
+// 1.1.1 saved Gecko without a size as "0-0": Xray took it for Salamander.
+func TestXrayGeckoSize(t *testing.T) {
+	for size, want := range map[string]string{"0-0": "512-1200", "600-1100": "600-1100"} {
+		raw := upToDate(json.RawMessage(`{"streamSettings":{"finalmask":{"udp":[{"type":"salamander","settings":{"password":"op","packetSize":"` + size + `"}}]}}}`))
+		if !strings.Contains(string(raw), `"packetSize":"`+want+`"`) {
+			t.Errorf("%s: %s", size, raw)
+		}
+	}
+}
+
+// XHTTP with a download server of its own: in a chain it is reached through
+// the chain too (penetrate), its name by the local DNS, and what Xray refuses
+// goes from saved servers.
+func TestXrayDownloadServer(t *testing.T) {
+	raw := upToDate(json.RawMessage(`{"protocol":"vless","streamSettings":{"network":"xhttp","xhttpSettings":{"extra":{"downloadSettings":{
+		"address":"d.example","tlsSettings":{"allowInsecure":true}}}}}}`))
+	if strings.Contains(string(raw), "allowInsecure") {
+		t.Errorf("allowInsecure left: %s", raw)
+	}
+	x := &Xray{ViaPort: 1, Servers: []XrayServer{{Tag: "a", Port: 2, Host: "h.example", Outbound: raw, Via: "first"}}}
+	if h := x.hosts(); len(h) != 2 || h[1] != "d.example" {
+		t.Errorf("hosts: %v", h)
+	}
+	cfg, err := x.Config()
+	if err != nil || !strings.Contains(string(cfg), `"penetrate": true`) {
+		t.Errorf("%v %s", err, cfg)
+	}
+}
+
+// h2 among the ALPN of WebSocket and HTTPUpgrade: a server that knows h2
+// picks it and the connection fails (both cores).
+func TestOnlyHTTP1(t *testing.T) {
+	for typ, want := range map[string]string{"ws": "http/1.1", "httpupgrade": "http/1.1", "grpc": "h2"} {
+		r, err := subscription.Parse([]byte("vless://2b5c1c3e-6c43-4a8b-9d4f-1e2a3b4c5d6e@h.example:443?security=tls&alpn=h2,http/1.1&type=" + typ))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Build(DefaultSettings(), r.Nodes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, x, err := SplitXray(r.Nodes, "", "p", true, func() (int, error) { return 1, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c struct {
+			Outbounds []struct{ TLS struct{ ALPN []string } }
+		}
+		var xo struct {
+			StreamSettings struct{ TLSSettings struct{ ALPN []string } }
+		}
+		_, _ = json.Unmarshal(cfg, &c), json.Unmarshal(x.Servers[0].Outbound, &xo)
+		if a := c.Outbounds[2].TLS.ALPN; len(a) == 0 || a[0] != want {
+			t.Errorf("%s: sing-box alpn %v", typ, a)
+		}
+		if a := xo.StreamSettings.TLSSettings.ALPN; len(a) == 0 || a[0] != want {
+			t.Errorf("%s: Xray alpn %v", typ, a)
+		}
+	}
+}
+
+// The DNS server asked for the ECH config is reached as the server is, and a
+// refused server leaves the numbers of the others alone.
+func TestXrayECHAndRefused(t *testing.T) {
+	ech := json.RawMessage(`{"protocol":"vless","streamSettings":{"security":"tls","tlsSettings":{"echConfigList":"a.example+https://dns.example/q"}}}`)
+	x := &Xray{Password: "p", Interface: "Ethernet", Servers: []XrayServer{
+		{Tag: "bad", Port: 1, Outbound: json.RawMessage(`{"protocol":"vless"}`)},
+		{Tag: "ech", Port: 2, Outbound: ech}, {Tag: "chain", Port: 3, Outbound: ech, Via: "A"}}}
+	if h := x.hosts(); len(h) != 1 || h[0] != "dns.example" {
+		t.Errorf("hosts %v", h)
+	}
+	if s := x.Refuse(errors.New("x > infra/conf: failed to build outbound config with tag out-0 > infra/conf: why")); s == nil || s.Tag != "bad" || s.Broken != "why" {
+		t.Fatalf("refused %+v", s)
+	}
+	if x.Refuse(errors.New("with tag out-0 > again")) != nil || x.Refuse(errors.New("with tag out-9")) != nil || x.Refuse(errors.New("port in use")) != nil {
+		t.Error("refused twice, or nobody")
+	}
+	if x.BrokenServer("bad") == nil || x.BrokenServer("ech") != nil || !x.Works() {
+		t.Error("BrokenServer")
+	}
+	x.Hosts = map[string]string{"dns.example": "192.0.2.1"}
+	raw, err := x.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := string(raw)
+	for _, want := range []string{`"out-1"`, `"out-2"`, `"user": "via2"`, `"dns.example": "192.0.2.1"`} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("no %s in %s", want, cfg)
+		}
+	}
+	if strings.Contains(cfg, `"out-0"`) {
+		t.Error("the refused server is in")
+	}
+	var c struct {
+		Outbounds []struct {
+			Tag    string
+			Stream struct {
+				TLS struct{ EchSockopt map[string]any } `json:"tlsSettings"`
+			} `json:"streamSettings"`
+		}
+	}
+	_ = json.Unmarshal(raw, &c)
+	for _, o := range c.Outbounds {
+		opt := o.Stream.TLS.EchSockopt
+		if o.Tag == "out-1" && opt["interface"] != "Ethernet" || o.Tag == "out-2" && (opt["dialerProxy"] != "via-2" || opt["interface"] != nil) {
+			t.Errorf("%s: %v", o.Tag, opt)
+		}
+	}
+}
+
+// Nodes of a chain come with those before them; a renamed server is known.
+func TestNodesForPing(t *testing.T) {
+	n := func(tag, more string) subscription.Node {
+		return subscription.Node{Tag: tag, Outbound: json.RawMessage(`{"tag":"` + tag + `"` + more + `}`)}
+	}
+	all := []subscription.Node{n("A", `,"private_key":"k"`), n("B", ""), n("C", `,"detour":"A"`), n("D", `,"detour":"C"`)}
+	got := NodesFor(all, map[string]bool{"D": true})
+	if len(got) != 3 || got[0].Tag != "A" || got[2].Tag != "D" {
+		t.Errorf("%v", got)
+	}
+	if !SameWireGuard(got, map[string][]byte{"x": []byte(`{"private_key":"k"}`)}) || SameWireGuard(all[1:2], map[string][]byte{"x": []byte(`{}`)}) {
+		t.Error("SameWireGuard")
+	}
+	if ServerID([]byte(`{"tag":"a","server":"s"}`)) != ServerID([]byte(`{"server":"s","tag":"b"}`)) || ServerID([]byte("x")) != "" {
+		t.Error("ServerID")
 	}
 }

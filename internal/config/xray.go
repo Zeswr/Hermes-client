@@ -4,6 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 
 	"hermes/internal/subscription"
 )
@@ -25,6 +30,10 @@ type XrayServer struct {
 	// Via: in a chain, the sing-box outbound Xray reaches the server
 	// through (the server before it), by the core's chain inbound
 	Via string
+	// Broken: why Xray refused it (Refuse). Unresolved: its address is not
+	// known now (Android). Both are left out of Xray's config.
+	Broken     string
+	Unresolved bool
 }
 
 // ChainInbound is the core's socks inbound Xray reaches the servers before
@@ -44,7 +53,84 @@ type Xray struct {
 	// Interface: the network adapter Xray's sockets are bound to, outside
 	// the TUN (Windows); "" = wherever the routes lead
 	Interface string
-	Servers   []XrayServer
+	// Hosts: addresses of the DNS servers asked for ECH configs, where the
+	// system resolver can't be used (Android)
+	Hosts   map[string]string
+	Servers []XrayServer
+}
+
+func (s XrayServer) runs() bool { return s.Broken == "" && !s.Unresolved }
+
+var refusedOut = regexp.MustCompile(`with tag out-(\d+)\b(?: > )?(.*)`)
+
+// Refuse finds the server an error of Xray's start is about and marks it
+// broken: the others can start without it. nil if it is about none, or none
+// would be left.
+func (x *Xray) Refuse(err error) *XrayServer {
+	m := refusedOut.FindStringSubmatch(err.Error())
+	if m == nil {
+		return nil
+	}
+	i, _ := strconv.Atoi(m[1])
+	if i >= len(x.Servers) || x.Servers[i].Broken != "" {
+		return nil
+	}
+	s := &x.Servers[i]
+	s.Broken = strings.ReplaceAll(strings.TrimSpace(m[2]), "infra/conf: ", "")
+	if s.Broken == "" {
+		s.Broken = "Xray"
+	}
+	return s
+}
+
+// OneOnly: two Xrays in one process (Android) would get in each other's way:
+// the dialer to a chain's server before and the DNS client are the process's.
+func (x *Xray) OneOnly() bool {
+	return slices.ContainsFunc(x.Servers, func(s XrayServer) bool {
+		var o map[string]any
+		_ = json.Unmarshal(s.Outbound, &o)
+		stream, _ := o["streamSettings"].(map[string]any)
+		return s.Via != "" || subscription.ECHServer(stream) != "" || subscription.ECHServer(subscription.DownloadSettings(o)) != ""
+	})
+}
+
+// Works: some server is not broken.
+func (x *Xray) Works() bool {
+	return slices.ContainsFunc(x.Servers, XrayServer.runs)
+}
+
+// BrokenServer is the error for a picked server Xray refused; nil if it
+// did not.
+func (x *Xray) BrokenServer(tag string) error {
+	for _, s := range x.Servers {
+		if s.Tag == tag && s.Broken != "" {
+			return &RefusedError{tag, s.Broken}
+		}
+	}
+	return nil
+}
+
+// echSockopt: the question for the ECH config goes the way of the server
+// itself (by the chain, past the TUN).
+func (x *Xray) echSockopt(o map[string]any) {
+	streams := []map[string]any{subscription.DownloadSettings(o)}
+	main, _ := o["streamSettings"].(map[string]any)
+	sockopt, _ := main["sockopt"].(map[string]any)
+	for _, stream := range append(streams, main) {
+		if subscription.ECHServer(stream) == "" {
+			continue
+		}
+		opt := M{}
+		for _, k := range []string{"dialerProxy", "interface"} {
+			if v, ok := sockopt[k]; ok {
+				opt[k] = v
+			}
+		}
+		if len(x.Hosts) > 0 && opt["dialerProxy"] == nil {
+			opt["domainStrategy"] = "UseIPv4"
+		}
+		stream["tlsSettings"].(map[string]any)["echSockopt"] = opt
+	}
 }
 
 // SplitXray swaps the servers Xray runs for socks outbounds to it: those
@@ -102,7 +188,9 @@ func SplitXray(nodes []subscription.Node, exe, password string, preferXray bool,
 
 // upToDate rewrites what servers saved by earlier versions carry and Xray no
 // longer starts with: tlsSettings.allowInsecure (refused since 26.2) and the
-// nested settings.vnext of VLESS (since 26.12.22), now flat settings.
+// nested settings.vnext of VLESS (since 26.12.22), now flat settings. The
+// empty packet size 1.1.1 saved for Gecko, and h2 offered for WebSocket and
+// HTTPUpgrade (onlyHTTP1).
 func upToDate(raw json.RawMessage) json.RawMessage {
 	var o map[string]any
 	if json.Unmarshal(raw, &o) != nil {
@@ -111,9 +199,26 @@ func upToDate(raw json.RawMessage) json.RawMessage {
 	changed := false
 	stream, _ := o["streamSettings"].(map[string]any)
 	tls, _ := stream["tlsSettings"].(map[string]any)
-	if _, ok := tls["allowInsecure"]; ok {
-		delete(tls, "allowInsecure")
+	if dropped, _ := subscription.DropInsecure(stream); dropped {
 		changed = true
+	}
+	if d := subscription.DownloadSettings(o); d != nil {
+		if dropped, _ := subscription.DropInsecure(d); dropped {
+			changed = true
+		}
+	}
+	if n, _ := stream["network"].(string); (n == "ws" || n == "httpupgrade") && len(tls) > 0 && offersH2(tls["alpn"]) {
+		tls["alpn"] = []string{"http/1.1"}
+		changed = true
+	}
+	mask, _ := stream["finalmask"].(map[string]any)
+	udp, _ := mask["udp"].([]any)
+	for _, u := range udp {
+		m, _ := u.(map[string]any)
+		if s, _ := m["settings"].(map[string]any); s["packetSize"] == "0-0" {
+			s["packetSize"] = "512-1200"
+			changed = true
+		}
 	}
 	settings, _ := o["settings"].(map[string]any)
 	if vnext, _ := settings["vnext"].([]any); len(vnext) == 1 {
@@ -137,6 +242,31 @@ func upToDate(raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	return out
+}
+
+// offersH2: the ALPN list (of JSON) has something besides http/1.1.
+func offersH2(alpn any) bool {
+	list, ok := alpn.([]any)
+	if !ok {
+		list = []any{alpn}
+	}
+	for _, p := range list {
+		if s, _ := p.(string); s != "" && s != "http/1.1" {
+			return true
+		}
+	}
+	return false
+}
+
+// onlyHTTP1 leaves only http/1.1 in the ALPN of WebSocket and HTTPUpgrade:
+// they are HTTP/1.1, but panels write alpn=h2,http/1.1 into the links, and a
+// server that knows h2 (nginx, a CDN) picks it: neither core connects then.
+func onlyHTTP1(o M) {
+	t, _ := o["transport"].(M)
+	tls, _ := o["tls"].(M)
+	if typ, _ := t["type"].(string); (typ == "ws" || typ == "httpupgrade") && len(tls) > 0 && offersH2(tls["alpn"]) {
+		tls["alpn"] = []string{"http/1.1"}
+	}
 }
 
 // withoutXray drops the Xray part of servers sing-box runs (SplitXray does
@@ -170,6 +300,9 @@ func withoutXray(nodes []subscription.Node) ([]subscription.Node, error) {
 func (x *Xray) Config() ([]byte, error) {
 	var inbounds, outbounds, rules []any
 	for i, s := range x.Servers {
+		if !s.runs() {
+			continue // the others keep their numbers: the core knows them (XrayViaUser)
+		}
 		in, out := fmt.Sprintf("in-%d", i), fmt.Sprintf("out-%d", i)
 		inbounds = append(inbounds, M{"tag": in, "listen": "127.0.0.1", "port": s.Port, "protocol": "socks",
 			"settings": M{"auth": "password", "udp": true,
@@ -196,6 +329,7 @@ func (x *Xray) Config() ([]byte, error) {
 				stream["sockopt"] = sockopt
 			}
 			sockopt["dialerProxy"] = via
+			sockopt["penetrate"] = true // XHTTP's separate download goes the same way
 		} else if x.Interface != "" {
 			stream, _ := o["streamSettings"].(map[string]any)
 			if stream == nil {
@@ -208,7 +342,9 @@ func (x *Xray) Config() ([]byte, error) {
 				stream["sockopt"] = sockopt
 			}
 			sockopt["interface"] = x.Interface
+			sockopt["penetrate"] = true
 		}
+		x.echSockopt(o)
 		outbounds = append(outbounds, o)
 		rules = append(rules, M{"inboundTag": []string{in}, "outboundTag": out})
 	}
@@ -216,12 +352,16 @@ func (x *Xray) Config() ([]byte, error) {
 	if x.LogFile != "" {
 		log["error"] = x.LogFile
 	}
-	return json.MarshalIndent(M{
+	cfg := M{
 		"log":       log,
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
 		"routing":   M{"rules": rules},
-	}, "", "  ")
+	}
+	if len(x.Hosts) > 0 {
+		cfg["dns"] = M{"hosts": x.Hosts}
+	}
+	return json.MarshalIndent(cfg, "", "  ")
 }
 
 // hosts are the server domains Xray resolves: through the local DNS, as
@@ -229,10 +369,25 @@ func (x *Xray) Config() ([]byte, error) {
 func (x *Xray) hosts() []string {
 	var out []string
 	seen := map[string]bool{}
+	add := func(host string) {
+		if net.ParseIP(host) == nil && host != "" && !seen[host] {
+			seen[host] = true
+			out = append(out, host)
+		}
+	}
 	for _, s := range x.Servers {
-		if net.ParseIP(s.Host) == nil && s.Host != "" && !seen[s.Host] {
-			seen[s.Host] = true
-			out = append(out, s.Host)
+		add(s.Host)
+		var o map[string]any
+		if json.Unmarshal(s.Outbound, &o) == nil { // XHTTP's download server
+			d := subscription.DownloadSettings(o)
+			host, _ := d["address"].(string)
+			add(host)
+			stream, _ := o["streamSettings"].(map[string]any)
+			for _, st := range []map[string]any{stream, d} { // asked for the ECH config
+				if u, err := url.Parse(subscription.ECHServer(st)); err == nil && s.Via == "" {
+					add(u.Hostname())
+				}
+			}
 		}
 	}
 	return out

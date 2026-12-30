@@ -12,7 +12,12 @@ import (
 // Validate checks tag references that `sing-box check` does not catch
 // (a missing route.final or rule outbound only fails at start, or never).
 // It is run on generated configs and on full configs from subscriptions.
-func Validate(config []byte) error {
+func Validate(config []byte) error { return validate(config, nil) }
+
+// validate leaves out what the listed outbounds refer to: a server from a
+// subscription may be wrong by itself, which the core's check finds
+// (refused.go).
+func validate(config []byte, unchecked []string) error {
 	var c struct {
 		DNS struct {
 			Servers []M `json:"servers"`
@@ -57,6 +62,9 @@ func Validate(config []byte) error {
 		}
 	}
 	for i, o := range c.Outbounds {
+		if t, _ := o["tag"].(string); contains(unchecked, t) {
+			continue
+		}
 		p := fmt.Sprintf("outbounds[%d]", i)
 		if list, ok := o["outbounds"].([]any); ok {
 			for j, t := range list {

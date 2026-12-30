@@ -103,30 +103,10 @@ func (s *Service) startXray(ctx context.Context, x *config.Xray) error {
 	if x == nil {
 		return nil
 	}
-	if _, err := os.Stat(x.Exe); err != nil {
-		return errors.New(i18n.T("xray.exe is missing next to hermes.exe: it runs the XHTTP servers",
-			"рядом с hermes.exe нет xray.exe — он нужен для XHTTP-серверов"))
-	}
-	// outside the TUN, as on Android: its connections to the servers must
-	// not depend on the core telling them apart by process (it can't while
-	// starting, and they would loop back into Xray)
-	x.Interface = physicalInterface(tunIPs())
-	cfg, err := x.Config()
-	if err != nil {
-		return err
-	}
-	if x.Interface != "" {
-		s.xray.log("hermes: bound to " + x.Interface)
-	}
-	var ready []string
-	for _, srv := range x.Servers {
-		ready = append(ready, fmt.Sprintf("127.0.0.1:%d", srv.Port))
-	}
-	dir := filepath.Join(s.opts.DataDir, "run")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	p, err := core.StartSidecar(ctx, x.Exe, []string{"run", "-config", "stdin:"}, cfg, dir, s.xray.log, ready)
+	s.mu.Lock()
+	tags, outbounds := s.runTags, s.runOutbounds
+	s.mu.Unlock()
+	p, err := s.launchXray(ctx, x, tags, outbounds)
 	if err != nil {
 		return err
 	}
@@ -138,6 +118,66 @@ func (s *Service) startXray(ctx context.Context, x *config.Xray) error {
 	s.xray.mu.Unlock()
 	s.emitStatus()
 	return nil
+}
+
+// launchXray runs Xray for x. It refuses the whole config for one server it
+// can't read: that one is left out and Xray started again. tags and outbounds
+// are the servers by nodeKey, to remember which are refused.
+func (s *Service) launchXray(ctx context.Context, x *config.Xray, tags map[string]string, outbounds map[string][]byte) (*core.Sidecar, error) {
+	if _, err := os.Stat(x.Exe); err != nil {
+		return nil, errors.New(i18n.T("xray.exe is missing next to hermes.exe: it runs the XHTTP servers",
+			"рядом с hermes.exe нет xray.exe — он нужен для XHTTP-серверов"))
+	}
+	// outside the TUN, as on Android: its connections to the servers must
+	// not depend on the core telling them apart by process (it can't while
+	// starting, and they would loop back into Xray)
+	x.Interface = physicalInterface(tunIPs())
+	if x.Interface != "" {
+		s.xray.log("hermes: bound to " + x.Interface)
+	}
+	dir := filepath.Join(s.opts.DataDir, "run")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	for {
+		cfg, err := x.Config()
+		if err != nil {
+			return nil, err
+		}
+		var ready []string
+		for _, srv := range x.Servers {
+			if srv.Broken == "" {
+				ready = append(ready, fmt.Sprintf("127.0.0.1:%d", srv.Port))
+			}
+		}
+		var mu sync.Mutex
+		said := ""
+		logf := func(line string) {
+			if strings.Contains(line, "Failed to start") {
+				mu.Lock()
+				said = line
+				mu.Unlock()
+			}
+			s.xray.log(line)
+		}
+		p, err := core.StartSidecar(ctx, x.Exe, []string{"run", "-config", "stdin:"}, cfg, dir, logf, ready)
+		if err == nil {
+			return p, nil
+		}
+		mu.Lock()
+		bad := x.Refuse(errors.New(said))
+		mu.Unlock()
+		if bad == nil {
+			return nil, err
+		}
+		s.xray.log("hermes: " + bad.Tag + ": " + bad.Broken)
+		s.mu.Lock()
+		s.refusals.AddXray(x, tags, outbounds)
+		s.mu.Unlock()
+		if !x.Works() {
+			return nil, &config.RefusedError{Tag: bad.Tag, Reason: bad.Broken}
+		}
+	}
 }
 
 // xrayVersion: "26.3.27" from "Xray 26.3.27 (Xray, Penetrates Everything.) …".
@@ -223,7 +263,7 @@ func (s *Service) xrayServesLocked(x *config.Xray, key string) bool {
 // find the port closed.
 func (s *Service) syncXray(ctx context.Context, key string) error {
 	s.mu.Lock()
-	x := s.runXray
+	x, tag := s.runXray, s.runTags[key]
 	want := s.xrayWantedLocked(x, key)
 	s.mu.Unlock()
 	s.xray.mu.Lock()
@@ -231,7 +271,10 @@ func (s *Service) syncXray(ctx context.Context, key string) error {
 	s.xray.mu.Unlock()
 	switch {
 	case want && !running:
-		return s.startXray(ctx, x)
+		if err := s.startXray(ctx, x); err != nil {
+			return err
+		}
+		return x.BrokenServer(tag)
 	case !want && running:
 		s.stopXray()
 	}
@@ -241,14 +284,19 @@ func (s *Service) syncXray(ctx context.Context, key string) error {
 // syncXrayUp only starts Xray (before a switch that needs it).
 func (s *Service) syncXrayUp(ctx context.Context, key string) error {
 	s.mu.Lock()
-	x := s.runXray
+	x, tag := s.runXray, s.runTags[key]
 	want := s.xrayWantedLocked(x, key)
 	s.mu.Unlock()
 	s.xray.mu.Lock()
 	running := s.xray.proc != nil
 	s.xray.mu.Unlock()
 	if want && !running {
-		return s.startXray(ctx, x)
+		if err := s.startXray(ctx, x); err != nil {
+			return err
+		}
+	}
+	if want {
+		return x.BrokenServer(tag)
 	}
 	return nil
 }

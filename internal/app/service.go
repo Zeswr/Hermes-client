@@ -74,6 +74,7 @@ type Service struct {
 	runTags      map[string]string
 	fullSub      string
 	runOutbounds map[string][]byte // nodeKey -> outbound as in the subscription
+	refusals     config.Refusals   // servers the core refuses (refused.go)
 	runRules     map[string]string // servers of rules (ruleServersLocked) as built
 	runFull      []byte            // the complete config when fullSub runs
 	runSelected  string            // nodeKey the core's selector points at
@@ -81,8 +82,14 @@ type Service struct {
 	ruleSetBusy  bool              // lists are being downloaded
 	ksActive     bool              // kill switch rules installed
 	ksCfg        []byte            // the config they were made for
-	tzNow        string            // the server's time zone Windows has now (IANA)
-	tzLastErr    string            // why the last time zone change failed
+	// under ksMu, held while the rules change
+	ksMu       sync.Mutex
+	ksRun      *killswitch.Config // the rules in place, if this run made them
+	ksFolders  []string           // folders of direct rules and the programs in them
+	ksExes     []string
+	tzNow      string // the server's time zone Windows has now (IANA)
+	tzLastErr  string // why the last time zone change failed
+	regionFail string // why the last country change failed
 	// automatic reconnect after the core died while connected
 	retryTimer    *time.Timer
 	retryAttempt  int
@@ -113,6 +120,7 @@ func New(opts Options) (*Service, error) {
 		return nil, i18n.E("could not read settings: %w", "не удалось прочитать настройки: %w", err)
 	}
 	s.p = p
+	s.deviceIDLocked()
 	SetLogFile(p.LogFile)
 
 	// cache.db of earlier versions: the core no longer keeps one
@@ -122,6 +130,7 @@ func New(opts Options) (*Service, error) {
 		Binary:  opts.Binary,
 		WorkDir: filepath.Join(opts.DataDir, "run"),
 		OnState: s.onCoreState,
+		Check:   s.checkRun,
 	})
 	if err != nil {
 		return nil, err
@@ -183,6 +192,7 @@ func (s *Service) Startup(autostart bool) {
 			_ = s.Connect()
 		} else {
 			_ = s.restoreTimeZone() // left changed by a crash
+			_ = s.restoreRegion()
 		}
 		for _, id := range stale {
 			_ = s.RefreshSubscription(id)
@@ -212,24 +222,71 @@ func (s *Service) autoRefresh() {
 	}
 }
 
-// fetch downloads a subscription as the settings say: with their
-// User-Agent, and past the tunnel when asked and connected.
-func (s *Service) fetch(ctx context.Context, link string) (*subscription.Fetched, error) {
-	s.mu.Lock()
-	set, noTUN := s.p.SubSettings, s.noTUNLocked()
+// deviceIDLocked is this installation's x-hwid, made when there is none;
+// "" if it can't be kept: it would be a new device each time.
+func (s *Service) deviceIDLocked() string {
 	if s.p.DeviceID == "" {
 		s.p.DeviceID = subscription.NewDeviceID()
 		if err := s.st.save(s.p); err != nil {
-			s.p.DeviceID = "" // an ID that isn't kept would be a new device each time
+			s.p.DeviceID = ""
 		}
 	}
-	id := s.p.DeviceID
+	return s.p.DeviceID
+}
+
+// deviceSecretLocked is made when first needed, like deviceIDLocked.
+func (s *Service) deviceSecretLocked() string {
+	if s.p.DeviceSecret == "" {
+		s.p.DeviceSecret = subscription.NewDeviceID()
+		if err := s.st.save(s.p); err != nil {
+			s.p.DeviceSecret = ""
+		}
+	}
+	return s.p.DeviceSecret
+}
+
+// ownDevice is the own ID of the subscription with a link, there already or
+// about to be added; "" if it goes by the common one.
+func (s *Service) ownDevice(link string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sub := s.p.byLink(link); sub != nil {
+		return sub.DeviceID
+	}
+	if !s.p.SubSettings.OwnDevice {
+		return ""
+	}
+	secret := s.deviceSecretLocked()
+	if secret == "" {
+		return ""
+	}
+	return subscription.OwnDeviceID(secret, link)
+}
+
+// SetOwnDevice: subscriptions added from now on get an ID of their own, or
+// not; the ones there keep what they have.
+func (s *Service) SetOwnDevice(on bool) error {
+	s.mu.Lock()
+	s.p.SubSettings.OwnDevice = on
+	err := s.st.save(s.p)
 	s.mu.Unlock()
-	o := subscription.FetchOptions{UserAgent: set.Agent(), DeviceID: id}
+	s.emitStatus()
+	return err
+}
+
+// fetch downloads a subscription as the settings say: with their
+// User-Agent, and past the tunnel when asked and connected. It follows the
+// panel to a new address (Fetched.NewURL). own is its own device ID.
+func (s *Service) fetch(ctx context.Context, link, own string) (*subscription.Fetched, error) {
+	s.mu.Lock()
+	set, noTUN := s.p.SubSettings, s.noTUNLocked()
+	id, model := set.Device(s.deviceIDLocked(), own)
+	s.mu.Unlock()
+	o := subscription.FetchOptions{UserAgent: set.Agent(), DeviceID: id, DeviceModel: model}
 	if set.Direct && s.running() && !noTUN {
 		o.Dial = directDialer()
 	}
-	return subscription.FetchWith(ctx, link, o)
+	return subscription.FetchMoved(ctx, link, o, func(*subscription.Result) bool { return true })
 }
 
 // Shutdown (Quit) stops the core and lifts the kill switch: quitting is a
@@ -240,10 +297,11 @@ func (s *Service) Shutdown() {
 	s.stopTraffic()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = s.mgr.Stop(ctx)
+	_ = s.stopCore(ctx)
 	s.stopXray()
 	_ = s.disableKillSwitch()
 	_ = s.restoreTimeZone()
+	_ = s.restoreRegion()
 }
 
 // ShutdownNow is Shutdown when Windows logs off or shuts down: the cores are
@@ -259,6 +317,7 @@ func (s *Service) ShutdownNow() {
 	s.stopXray()
 	_ = s.disableKillSwitch()
 	_ = s.restoreTimeZone()
+	_ = s.restoreRegion()
 }
 
 // ---- status ----
@@ -278,6 +337,8 @@ type NodeView struct {
 	// Country the server exits in ("DE"), from the last ping test
 	Country string `json:"country,omitempty"`
 	Broken  bool   `json:"broken,omitempty"` // a chain whose server is gone
+	// Refused: why the core refuses this server ("" if it doesn't)
+	Refused string `json:"refused,omitempty"`
 	// Hops: a chain's servers in order, for flags and editing
 	Hops []HopView `json:"hops,omitempty"`
 }
@@ -304,6 +365,8 @@ type SubView struct {
 	CanAuto  bool       `json:"can_auto"` // offers "Auto"
 	// Info: traffic used and allowed, expiry; from the panel, may be nil
 	Info *subscription.UserInfo `json:"info,omitempty"`
+	// Device: the name its panel shows, when it has an ID of its own
+	Device string `json:"device,omitempty"`
 }
 
 type SettingsView struct {
@@ -316,12 +379,20 @@ type SettingsView struct {
 	SubDirect     bool   `json:"sub_direct"`
 	SubUserAgent  string `json:"sub_user_agent"` // "" = the default
 	SubDefaultUA  string `json:"sub_default_ua"`
+	SendDevice    bool   `json:"send_device"`  // x-hwid and x-device-model
+	DeviceModel   string `json:"device_model"` // "" = DeviceName
+	DeviceName    string `json:"device_name"`  // the made-up one
+	OwnDevice     bool   `json:"own_device"`   // new subscriptions get their own
 	// the server's time zone for Windows: on, the zone set now, why not
 	TZSync bool `json:"tz_sync"`
 	// ProxyOnly: the core runs without a TUN, apps use SocksURL
 	ProxyOnly bool   `json:"proxy_only"`
 	TZNow     string `json:"tz_now,omitempty"`
 	TZErr     string `json:"tz_err,omitempty"`
+	// the server's country for Windows: on, the one set now, why not
+	RegionSync bool   `json:"region_sync"`
+	RegionNow  string `json:"region_now,omitempty"`
+	RegionErr  string `json:"region_err,omitempty"`
 	// LogFile: the journal goes to data\hermes.log too
 	LogFile bool `json:"log_file"`
 	// DNS servers the user set ("" = the defaults)
@@ -353,6 +424,7 @@ type Status struct {
 	// PendingChange: the server in use changed in its subscription; the
 	// connection keeps the old settings until a reconnect.
 	PendingChange bool `json:"pending_change"`
+	Notice        bool `json:"notice"`   // TakeNotice has something
 	RetryIn       int  `json:"retry_in"` // seconds until it
 	// MissingLists are geosite:/geoip: lists not downloaded yet; rules that
 	// rely only on them are inactive until they arrive.
@@ -393,7 +465,10 @@ func (s *Service) Status() Status {
 			SubAutoUpdate: s.p.SubSettings.Auto(), SubMinutes: int(s.p.SubSettings.Interval() / time.Minute),
 			SubDirect:    s.p.SubSettings.Direct,
 			SubUserAgent: s.p.SubSettings.UserAgent, SubDefaultUA: subscription.UserAgent,
+			SendDevice: !s.p.SubSettings.HideDevice, DeviceModel: s.p.SubSettings.DeviceModel,
+			DeviceName: subscription.DeviceName(s.p.DeviceID), OwnDevice: s.p.SubSettings.OwnDevice,
 			TZSync: s.p.TZSync, TZNow: s.tzNow, TZErr: s.tzLastErr, ProxyOnly: s.p.ProxyOnly,
+			RegionSync: s.p.RegionSync, RegionNow: s.p.RegionSet, RegionErr: s.regionFail,
 			LogFile: s.p.LogFile, RemoteDNS: s.p.Settings.RemoteDNS, DirectDNS: s.p.Settings.DirectDNS},
 		Profiles:      cloneProfiles(s.p.Profiles),
 		ActiveProfile: s.p.activeProfile().ID,
@@ -452,6 +527,7 @@ func (s *Service) Status() Status {
 			}
 		}
 	}
+	st.Notice = len(s.p.Moved) > 0
 	if s.retryTimer != nil {
 		st.RetryIn = max(0, int(time.Until(s.retryAt).Round(time.Second)/time.Second))
 	}
@@ -466,11 +542,15 @@ func (s *Service) Status() Status {
 		v := SubView{ID: sub.ID, Name: sub.Name, URL: sub.URL, Updated: sub.Updated, Info: sub.Info,
 			Nodes: []NodeView{}, Selected: selSub != nil && selSub.ID == sub.ID, Manual: sub.ID == manualID,
 			CanAuto: sub.canAuto()}
+		if sub.DeviceID != "" {
+			_, v.Device = s.p.SubSettings.Device("", sub.DeviceID)
+		}
 		if sub.Result != nil {
 			v.Kind, v.Skipped = string(sub.Result.Kind), len(sub.Result.Skipped)
 			for _, n := range sub.Result.Nodes {
 				k := nodeKey(sub.ID, n.Tag)
-				v.Nodes = append(v.Nodes, NodeView{Tag: n.Tag, Type: subscription.Label(n), Delay: s.delays[k], Country: s.p.Countries[k]})
+				v.Nodes = append(v.Nodes, NodeView{Tag: n.Tag, Type: subscription.Label(n), Delay: s.delays[k], Country: s.p.Countries[k],
+					Refused: s.refusals.Reason(k, n.Outbound)})
 			}
 		}
 		st.Subs = append(st.Subs, v)
@@ -480,7 +560,7 @@ func (s *Service) Status() Status {
 			Nodes: []NodeView{}, Selected: selSub != nil && selSub.ID == chainsID}
 		for _, c := range s.p.chainViews() {
 			k := nodeKey(chainsID, c.Name)
-			n := NodeView{Tag: c.Name, Type: c.label(), Delay: s.delays[k], Country: s.p.Countries[k], Broken: c.broken()}
+			n := NodeView{Tag: c.Name, Type: c.label(), Delay: s.delays[k], Country: s.p.Countries[k], Broken: c.broken(), Refused: s.refusedLocked(chainsID, c.Name)}
 			for i, h := range c.Hops {
 				hv := HopView{Sub: h.Sub, Tag: h.Tag, Country: s.p.Countries[nodeKey(h.Sub, h.Tag)]}
 				if c.Nodes[i] != nil {
@@ -497,6 +577,18 @@ func (s *Service) Status() Status {
 	}
 	s.p.sortGroups(st.Subs)
 	return st
+}
+
+// TakeNotice returns what the user should be told once, or "".
+func (s *Service) TakeNotice() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	text := subscription.MovedNotice(s.p.Moved)
+	if text != "" {
+		s.p.Moved = nil
+		_ = s.st.save(s.p)
+	}
+	return text
 }
 
 func (s *Service) emitStatus() {
@@ -526,6 +618,7 @@ func (s *Service) settingsLocked() config.Settings {
 	c := s.p.Settings
 	c.Routing = cloneProfiles([]config.Profile{s.p.activeProfile()})[0].Routing()
 	c.DisableTUN = s.noTUNLocked()
+	c.TunName = s.tunNameLocked()
 	if s.opts.MixedPort != 0 {
 		c.MixedPort = s.opts.MixedPort
 	}
@@ -627,19 +720,7 @@ func (s *Service) buildLocked() (cfg []byte, clashAddr, secret, group string, er
 	}
 	s.fullSub, s.runKeys, s.runTags, s.runFull = "", keys, tags, nil
 	s.runRules = s.ruleServersLocked()
-	s.runOutbounds = map[string][]byte{}
-	for _, x := range s.p.Subs {
-		if x.Result != nil && !x.full() {
-			for _, n := range x.Result.Nodes {
-				s.runOutbounds[nodeKey(x.ID, n.Tag)] = n.Outbound
-			}
-		}
-	}
-	if cs := s.p.chainSub(); cs != nil {
-		for _, n := range cs.Result.Nodes {
-			s.runOutbounds[nodeKey(chainsID, n.Tag)] = s.p.fingerprint(chainsID, n)
-		}
-	}
+	s.runOutbounds = s.p.outbounds()
 	return cfg, fmt.Sprintf("127.0.0.1:%d", c.ClashPort), c.ClashSecret, "proxy-out", nil
 }
 
@@ -696,6 +777,7 @@ func (s *Service) connectLocked() error {
 		s.mu.Unlock()
 		return errNoSubscription()
 	}
+	s.nextTunLocked()
 	cfg, addr, secret, group, err := s.buildLocked()
 	s.lastErr = err
 	s.mu.Unlock()
@@ -725,6 +807,7 @@ func (s *Service) connectLocked() error {
 	s.stopXray()
 	s.xray.clear()
 	if err := s.syncXray(ctx, key); err != nil {
+		s.stopXray()
 		s.mu.Lock()
 		s.lastErr = err
 		s.mu.Unlock()
@@ -757,7 +840,7 @@ func (s *Service) connectLocked() error {
 
 	s.startTraffic()
 	s.afterConnect()
-	s.syncTimeZone()
+	s.syncPlace()
 	s.emitStatus()
 	return saveErr
 }
@@ -768,12 +851,15 @@ func (s *Service) Disconnect() error {
 	s.stopTraffic()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	err := s.mgr.Stop(ctx)
+	err := s.stopCore(ctx)
 	s.stopXray()
 	s.mgr.Reset() // a crashed core that wasn't restarted yet: now just "disconnected"
 	ksErr := s.disableKillSwitch()
 	if err := s.restoreTimeZone(); err != nil {
 		s.tzErr(err)
+	}
+	if err := s.restoreRegion(); err != nil {
+		s.regionErr(err)
 	}
 	s.mu.Lock()
 	s.lastErr = ksErr
@@ -793,7 +879,7 @@ func (s *Service) reconnect() error {
 	s.stopTraffic()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := s.mgr.Stop(ctx); err != nil {
+	if err := s.stopCore(ctx); err != nil {
 		return err
 	}
 	s.stopXray()
@@ -861,18 +947,19 @@ func (s *Service) importSubscription(input, fileName string) (*ImportResult, err
 	if input == "" {
 		return nil, errors.New(i18n.T("paste a subscription link or its content", "вставьте ссылку на подписку или её содержимое"))
 	}
-	link, title, data := "", "", []byte(input)
+	link, newLink, own, title, data := "", "", "", "", []byte(input)
 	var info *subscription.UserInfo
 	if isURL(input) {
-		f, err := s.fetch(context.Background(), input)
+		own = s.ownDevice(input)
+		f, err := s.fetch(context.Background(), input, own)
 		if err != nil {
 			return nil, err
 		}
-		link, title, data, info = input, f.Title, f.Data, f.Info
+		link, newLink, title, data, info = input, f.NewURL, f.Title, f.Data, f.Info
 	}
 	r, err := subscription.Parse(data)
 	if err != nil {
-		return nil, err
+		return nil, info.Explain(err)
 	}
 	if fileName != "" {
 		for i, n := range r.Nodes { // "WireGuard <host>" is a made-up name
@@ -898,10 +985,9 @@ func (s *Service) importSubscription(input, fileName string) (*ImportResult, err
 	}
 	var sub *Sub
 	if link != "" {
-		for i := range s.p.Subs {
-			if s.p.Subs[i].URL == link {
-				sub = &s.p.Subs[i]
-			}
+		sub = s.p.byLink(link)
+		if sub == nil && newLink != "" { // the old link of one that moved
+			sub = s.p.byLink(newLink)
 		}
 	}
 	if sub == nil {
@@ -909,10 +995,11 @@ func (s *Service) importSubscription(input, fileName string) (*ImportResult, err
 		if link == "" && fileName != "" {
 			name = fileName
 		}
-		s.p.Subs = append(s.p.Subs, Sub{ID: config.RandomSecret(8), Name: name, AutoName: true, URL: link})
+		s.p.Subs = append(s.p.Subs, Sub{ID: config.RandomSecret(8), Name: name, AutoName: true, URL: link, DeviceID: own})
 		sub = &s.p.Subs[len(s.p.Subs)-1]
 	}
 	sub.applyTitle(title)
+	s.p.moveSub(sub, newLink)
 	sub.Info = info
 	res, err := s.setSubResultLocked(sub, r)
 	s.mu.Unlock()
@@ -920,6 +1007,26 @@ func (s *Service) importSubscription(input, fileName string) (*ImportResult, err
 		return nil, err
 	}
 	return res, s.applyChange()
+}
+
+// SupportLink is where a subscription's service offers help; "" if nowhere.
+func (s *Service) SupportLink(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sub := s.p.sub(id); sub != nil && sub.Info != nil {
+		return subscription.SupportLink(sub.Info.Support) // a backup may hold anything
+	}
+	return ""
+}
+
+// MessageLink is the link'th link of a service's message; "" if none.
+func (s *Service) MessageLink(id string, link int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sub := s.p.sub(id); sub != nil && sub.Info != nil && link >= 0 && link < len(sub.Info.Links) {
+		return subscription.SupportLink(sub.Info.Links[link])
+	}
+	return ""
 }
 
 // RefreshSubscription downloads a subscription again, replacing its servers.
@@ -930,18 +1037,18 @@ func (s *Service) RefreshSubscription(id string) error {
 		s.mu.Unlock()
 		return errNoSub(id)
 	}
-	link := sub.URL
+	link, own := sub.URL, sub.DeviceID
 	s.mu.Unlock()
 	if link == "" {
 		return errors.New(i18n.T("the subscription was added without a link, nothing to refresh", "подписка добавлена без ссылки — обновлять нечего"))
 	}
-	f, err := s.fetch(context.Background(), link)
+	f, err := s.fetch(context.Background(), link, own)
 	if err != nil {
 		return err
 	}
 	r, err := subscription.Parse(f.Data)
 	if err != nil {
-		return err
+		return f.Info.Explain(err)
 	}
 	s.mu.Lock()
 	if sub = s.p.sub(id); sub == nil { // deleted meanwhile
@@ -949,6 +1056,9 @@ func (s *Service) RefreshSubscription(id string) error {
 		return nil
 	}
 	sub.applyTitle(f.Title)
+	if sub.URL == link {
+		s.p.moveSub(sub, f.NewURL)
+	}
 	sub.Info = f.Info
 	_, err = s.setSubResultLocked(sub, r)
 	s.mu.Unlock()
@@ -966,8 +1076,9 @@ func (s *Service) setSubResultLocked(sub *Sub, r *subscription.Result) (*ImportR
 		r.Nodes = subscription.KeepOrder(sub.Result.Nodes, r.Nodes)
 	}
 	sub.Result, sub.Updated = r, time.Now()
+	// the last ping stays with the servers that stay
 	for k := range s.delays {
-		if strings.HasPrefix(k, sub.ID+"\x00") {
+		if tag, ok := strings.CutPrefix(k, sub.ID+"\x00"); ok && !sub.has(tag) {
 			delete(s.delays, k)
 		}
 	}
@@ -1051,6 +1162,10 @@ func (s *Service) SelectNode(subID, tag string) error {
 		s.mu.Unlock()
 		return i18n.E("server %q is not in the subscription", "сервера %q нет в подписке", tag)
 	}
+	if why := s.refusedLocked(subID, tag); why != "" {
+		s.mu.Unlock()
+		return &config.RefusedError{Tag: tag, Reason: why}
+	}
 	s.p.SelectedSub, s.p.SelectedNode = subID, tag
 	s.autoNow = ""
 	err := s.st.save(s.p)
@@ -1097,7 +1212,7 @@ func (s *Service) SelectNode(subID, tag string) error {
 		s.afterConnect() // the new server may be able to fetch the rule-sets
 	}
 	if err == nil {
-		s.syncTimeZone() // the new server may be elsewhere
+		s.syncPlace() // the new server may be elsewhere
 	}
 	s.emitStatus()
 	return err
@@ -1122,8 +1237,30 @@ func findSelector(c *clashapi.Client) (string, error) {
 	return names[0], nil
 }
 
-// PingNodes measures the servers of the running config, keyed by nodeKey.
+// PingNodes measures all servers, keyed by nodeKey. An error with results:
+// some servers couldn't be tested.
 func (s *Service) PingNodes() (map[string]int, error) {
+	var left error
+	s.mu.Lock()
+	p, err := s.pendingLocked()
+	shared := err == nil && s.running() && config.SameWireGuard(p.nodes, s.runOutbounds)
+	sub, tag := s.p.selection()
+	moved := sub == nil || sub.full() || nodeKey(sub.ID, tag) != s.runSelected
+	s.mu.Unlock()
+	if err != nil {
+		p, left = pending{}, newNotTested(err)
+	}
+	if shared && moved { // ping must not move the user to another server
+		left = errors.New(i18n.T("new servers weren't tested: the server in use is gone from its subscription. Pick another one and ping again",
+			"новые серверы не проверены: сервера, через который вы подключены, больше нет в подписке. Выберите другой и повторите пинг"))
+		p = pending{}
+	} else if shared {
+		Logf("ping: reconnecting: a new server has the WireGuard key of a running one")
+		if err := s.reconnect(); err != nil {
+			return nil, err
+		}
+		p = pending{}
+	}
 	s.mu.Lock()
 	c, group := s.clash, s.group
 	keys, tags, fullSub := append([]string{}, s.runKeys...), s.runTags, s.fullSub
@@ -1158,19 +1295,37 @@ func (s *Service) PingNodes() (map[string]int, error) {
 		}()
 	}
 
+	// servers the core doesn't have: at the same time, by a core of their own
+	type apart struct {
+		res map[string]ping.Result
+		err error
+	}
+	fresh := make(chan apart, 1)
+	go func() {
+		if len(p.fresh) == 0 {
+			fresh <- apart{}
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := s.pingApart(ctx, p)
+		fresh <- apart{res, err}
+	}()
+
 	byKey := map[string]int{}
-	countries := map[string]string{}
+	found := map[string]ping.Result{}
 	if fullSub == "" && cfg.PingPort != 0 {
 		order := make([]string, len(keys))
 		for i, k := range keys {
 			order[i] = tags[k]
 		}
-		res := ping.ViaInbound(cfg, order)
+		s.mu.Lock()
+		slow := ping.Slow(s.p.Countries, keys, order)
+		s.mu.Unlock()
+		res := ping.ViaInbound(cfg, order, slow)
 		for _, k := range keys {
 			byKey[k] = res[tags[k]].Delay
-			if c := res[tags[k]].Country; c != "" {
-				countries[k] = c
-			}
+			found[k] = res[tags[k]]
 		}
 	} else {
 		// a config taken as is has no ping inbound: use sing-box's own test
@@ -1189,6 +1344,20 @@ func (s *Service) PingNodes() (map[string]int, error) {
 		}
 	}
 
+	for k, old := range p.renamed {
+		if r, ok := found[old]; ok {
+			byKey[k], found[k] = r.Delay, r
+		}
+	}
+	news := <-fresh
+	if news.err != nil {
+		Logf("ping: new servers: %v", news.err)
+		left = newNotTested(news.err)
+	}
+	for k, r := range news.res {
+		byKey[k], found[k] = r.Delay, r
+	}
+
 	s.mu.Lock()
 	for k, d := range byKey {
 		if d <= 0 {
@@ -1196,16 +1365,16 @@ func (s *Service) PingNodes() (map[string]int, error) {
 		}
 		s.delays[k] = d
 	}
-	if len(countries) > 0 {
+	if len(found) > 0 {
 		s.p.Countries = s.p.liveCountries()
-		for k, c := range countries {
-			s.p.Countries[k] = c
+		for k, r := range found {
+			r.Remember(s.p.Countries, k)
 		}
 		_ = s.st.save(s.p)
 	}
 	s.mu.Unlock()
 	s.emitStatus()
-	return byKey, nil
+	return byKey, left
 }
 
 // ---- settings ----
@@ -1271,7 +1440,8 @@ func (s *Service) SetSubSettings(auto bool, minutes int, direct bool, userAgent 
 		return errors.New(i18n.T("invalid User-Agent", "неверный User-Agent"))
 	}
 	s.mu.Lock()
-	set := subscription.Settings{Minutes: minutes, Direct: direct, UserAgent: userAgent}
+	set := subscription.Settings{Minutes: minutes, Direct: direct, UserAgent: userAgent,
+		HideDevice: s.p.SubSettings.HideDevice, DeviceModel: s.p.SubSettings.DeviceModel, OwnDevice: s.p.SubSettings.OwnDevice}
 	if !auto {
 		set.AutoUpdate = new(bool)
 	}
@@ -1290,6 +1460,30 @@ func (s *Service) SetSubSettings(auto bool, minutes int, direct bool, userAgent 
 	}
 	s.emitStatus()
 	return nil
+}
+
+// SetDevice sets what panels are told about this device: whether its ID and
+// name are sent, and the name ("": the made-up one).
+func (s *Service) SetDevice(send bool, model string) error {
+	model, err := subscription.CheckDeviceModel(model)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.p.SubSettings.HideDevice, s.p.SubSettings.DeviceModel = !send, model
+	err = s.st.save(s.p)
+	s.mu.Unlock()
+	s.emitStatus()
+	return err
+}
+
+// NewDeviceName gives the device another made-up name, "Amber Fox"
+// (two words) or "river-54".
+func (s *Service) NewDeviceName(twoWords bool) error {
+	s.mu.Lock()
+	send, old := !s.p.SubSettings.HideDevice, s.p.SubSettings.DeviceModel
+	s.mu.Unlock()
+	return s.SetDevice(send, subscription.NewDeviceName(twoWords, old))
 }
 
 // SetActiveProfile switches routing to another profile.

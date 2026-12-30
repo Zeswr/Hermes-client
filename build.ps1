@@ -84,6 +84,10 @@ Xray $xrayVersion is included unmodified, under the Mozilla Public License 2.0
 (LICENSE-xray.txt). Source code of this exact version:
 https://github.com/XTLS/Xray-core/tree/v$xrayVersion
 
+Tor is a trademark of The Tor Project (https://torproject.org); all rights
+reserved. Hermes is not endorsed or sponsored by, or affiliated with, the
+Tor Project: it only marks the servers that exit through the Tor network.
+
 Country flags: country-flag-icons (https://github.com/catamphetamine/country-flag-icons),
 built into hermes.exe, under the MIT license:
 

@@ -106,6 +106,14 @@ func TestParseHysteria2Gecko(t *testing.T) {
 			t.Errorf("label %q", l)
 		}
 	}
+	// pinned, so Xray runs it: no size means the default one
+	pinned := "hy2://pw@h:443?obfs=gecko&obfs-password=opop&pinSHA256=" + strings.Repeat("ab", 32)
+	for link, want := range map[string]string{pinned: "512-1200", pinned + "&obfs-packet-size=600-1100": "600-1100"} {
+		o, _, err := ParseLink(link)
+		if err != nil || !strings.Contains(string(o.Xray), `"packetSize":"`+want+`"`) {
+			t.Errorf("%s: %v", link, err)
+		}
+	}
 	o, _, err := ParseLink(`hy2://pw@h:443?fm={"udp":[{"type":"salamander","settings":{"password":"op"}}]}`)
 	if err != nil || *o.Obfs != (Obfs{Type: "salamander", Password: "op"}) {
 		t.Fatalf("salamander from fm: %+v %v", o.Obfs, err)
@@ -146,6 +154,10 @@ func TestMatchesReference(t *testing.T) {
 	}
 
 	de, nl, vl := byTag["Germany"], byTag["Netherlands"], byTag["Netherlands-VLESS"]
+	// the masked keys are not keys: valid ones in their place
+	vl["uuid"] = "2b5c1c3e-6c43-4a8b-9d4f-1e2a3b4c5d6e"
+	reality := vl["tls"].(map[string]any)["reality"].(map[string]any)
+	reality["public_key"], reality["short_id"] = strings.Repeat("A", 43), "0123456789abcdef"
 	links := map[string]string{
 		"Germany":     "hy2://" + s(de, "password") + "@" + s(de, "server") + ":443#Germany",
 		"Netherlands": "hy2://" + s(nl, "password") + "@" + s(nl, "server") + ":443#Netherlands",
@@ -418,7 +430,7 @@ func TestParseUserInfo(t *testing.T) {
 	}
 	for i, c := range cases {
 		got := parseUserInfo(c.h)
-		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
+		if (got == nil) != (c.want == nil) || got != nil && !reflect.DeepEqual(got, c.want) {
 			t.Errorf("case %d: %+v, want %+v", i, got, c.want)
 		}
 	}
@@ -538,7 +550,7 @@ func TestVLESSXrayVariants(t *testing.T) {
 		label string
 	}{
 		u + "security=tls&sni=h&type=ws&path=%2Fw#a":                                                                                {false, "vless+ws"},
-		u + "security=reality&sni=s&pbk=k&flow=xtls-rprx-vision#b":                                                                  {false, "vless+reality+xtls"},
+		u + "security=reality&sni=s&pbk=" + strings.Repeat("A", 43) + "&flow=xtls-rprx-vision#b":                                    {false, "vless+reality+xtls"},
 		u + "security=tls&sni=h&type=grpc&serviceName=g#c":                                                                          {false, "vless+grpc"},
 		u + "type=tcp&headerType=http&host=a.com#d":                                                                                 {true, "vless"},
 		u + "security=tls&sni=h&type=xhttp&mode=packet-up#e":                                                                        {true, "vless+xhttp"},

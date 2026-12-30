@@ -25,7 +25,7 @@ import java.util.Map;
 /**
  * Country flags as the PC shows them: the same pictures (assets/flags, drawn
  * from the PC's SVGs by tools/flags), corners rounded by a sixth of the
- * height and a faint light edge, set in a line of text.
+ * height and a faint light edge, set in a line of text. T1 is the Tor network.
  */
 public final class Flags {
     private static final Map<String, Bitmap> cache = new HashMap<>();
@@ -34,7 +34,7 @@ public final class Flags {
     }
 
     private static Bitmap bitmap(Context c, String code) {
-        if (code == null || !code.matches("[A-Z]{2}")) return null;
+        if (code == null || !code.matches("[A-Z]{2}|T1")) return null;
         synchronized (cache) {
             if (cache.containsKey(code)) return cache.get(code);
             Bitmap b = null;

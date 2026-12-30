@@ -139,6 +139,9 @@ func Start(host Host) error {
 	stopLocked()
 	randomPorts(&settings)
 	b, err := st.build(settings)
+	if err == nil {
+		err = b.check()
+	}
 	if err != nil {
 		return err
 	}
@@ -147,6 +150,7 @@ func Start(host Host) error {
 	stopXray()
 	_ = os.Remove(xrayLog()) // an earlier run's lines: not this one's
 	if err := syncXrayLocked(b, b.selected); err != nil {
+		stopXray()
 		plat.setHost(nil)
 		return err
 	}
@@ -222,6 +226,9 @@ func reload() error {
 		return nil
 	}
 	b, err := st.build(settings)
+	if err == nil {
+		err = b.check()
+	}
 	if err != nil {
 		return err
 	}
@@ -236,6 +243,19 @@ func reload() error {
 	}
 	run, runSel, runMissing = b, b.selected, b.missing
 	return nil
+}
+
+// refusals: servers the core refuses, left out of its config.
+var refusals config.Refusals
+
+// check builds the core from the config without starting it, and takes out
+// the servers it refuses.
+func (b *built) check() error {
+	cfg, err := refusals.Check(b.cfg, b.tags, b.outbounds, func(cfg []byte) error { return libbox.CheckConfig(string(cfg)) })
+	if err == nil {
+		b.cfg = cfg
+	}
+	return err
 }
 
 // forgetSelected removes work/cache.db, which libbox keeps even without

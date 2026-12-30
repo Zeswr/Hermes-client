@@ -22,7 +22,7 @@ func TestParseProxyLinks(t *testing.T) {
 		"socks5://1.2.3.4:1080:user:pass":                    `{"type":"socks","tag":"1.2.3.4:1080","server":"1.2.3.4","server_port":1080,"version":"5","username":"user","password":"pass"}`,
 
 		"ss://" + b64("aes-256-gcm:p@ss:w") + "@ss.example:8388#SS":                                                `{"type":"shadowsocks","tag":"SS","server":"ss.example","server_port":8388,"method":"aes-256-gcm","password":"p@ss:w"}`,
-		"ss://2022-blake3-aes-128-gcm:a2V5MTIzNDU2Nzg5MGFi%3D%3D@ss.example:8388#SS":                               `{"type":"shadowsocks","tag":"SS","server":"ss.example","server_port":8388,"method":"2022-blake3-aes-128-gcm","password":"a2V5MTIzNDU2Nzg5MGFi=="}`,
+		"ss://2022-blake3-aes-128-gcm:MTIzNDU2Nzg5MDEyMzQ1Ng%3D%3D@ss.example:8388#SS":                             `{"type":"shadowsocks","tag":"SS","server":"ss.example","server_port":8388,"method":"2022-blake3-aes-128-gcm","password":"MTIzNDU2Nzg5MDEyMzQ1Ng=="}`,
 		"ss://" + base64.StdEncoding.EncodeToString([]byte("chacha20-ietf-poly1305:pw@ss.example:443")) + "#SS":    `{"type":"shadowsocks","tag":"SS","server":"ss.example","server_port":443,"method":"chacha20-ietf-poly1305","password":"pw"}`,
 		"ss://" + b64("aes-128-gcm:pw") + "@ss.example:80/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Da.com#SS": `{"type":"shadowsocks","tag":"SS","server":"ss.example","server_port":80,"method":"aes-128-gcm","password":"pw","plugin":"obfs-local","plugin_opts":"obfs=http;obfs-host=a.com"}`,
 
@@ -58,10 +58,10 @@ func TestParseProxyLinkErrors(t *testing.T) {
 	cases := map[string]string{
 		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("rc5:pw")) + "@h:1": "метод",
 		"ss://YWVzLTI1Ni1nY206cGFzcw@h:8388?plugin=kcptun":                        "плагин",
-		"trojan://@h:443":                    "нет пароля",
-		"vmess://not-base64!":                "vmess",
-		"tuic://only-uuid@h:443":             "uuid:пароль",
-		"tuic://u:p@h:443?udp_relay_mode=xx": "udp_relay_mode",
+		"trojan://@h:443":        "нет пароля",
+		"vmess://not-base64!":    "vmess",
+		"tuic://only-uuid@h:443": "uuid:пароль",
+		"tuic://2b5c1c3e-6c43-4a8b-9d4f-1e2a3b4c5d6e:p@h:443?udp_relay_mode=xx": "udp_relay_mode",
 	}
 	for link, want := range cases {
 		if _, _, err := ParseLink(link); err == nil || !strings.Contains(err.Error(), want) {

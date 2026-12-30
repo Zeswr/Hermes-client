@@ -20,25 +20,40 @@ import (
 // clock in the tray changes too. The place comes from ipwho.is, asked
 // through the tunnel, so it sees the server's address only.
 
-const tzLookupURL = "https://ipwho.is/?fields=success,timezone"
+const placeLookupURL = "https://ipwho.is/?fields=success,timezone,country_code"
 
-// syncTimeZone looks the server's time zone up and sets it, in the
-// background; errors go to the log only.
-func (s *Service) syncTimeZone() {
+// syncPlace looks up where the server is and gives Windows its time zone and
+// its country (region.go), as the settings say, in the background.
+func (s *Service) syncPlace() {
 	s.mu.Lock()
-	on := s.p.TZSync && !s.noTUNLocked() // without a TUN the lookup wouldn't go through the server
+	zone, region := s.p.TZSync, s.p.RegionSync
+	on := (zone || region) && !s.noTUNLocked() // without a TUN the lookup wouldn't go through the server
 	c := s.settingsLocked()
 	s.mu.Unlock()
 	if !on {
 		return
 	}
 	go func() {
-		zone, err := lookupTimeZone(c)
-		if err == nil {
-			err = s.setTimeZone(zone)
+		iana, country, err := lookupPlace(c)
+		if !s.running() {
+			return // disconnected meanwhile: Windows has its own ones back
 		}
-		if err != nil {
-			s.tzErr(err)
+		if zone {
+			zerr := err
+			if zerr == nil {
+				zerr = s.setTimeZone(iana)
+			}
+			if zerr != nil {
+				s.tzErr(zerr)
+			}
+		}
+		if region {
+			if err == nil {
+				err = s.setRegion(country)
+			}
+			if err != nil {
+				s.regionErr(err)
+			}
 		}
 	}()
 }
@@ -50,32 +65,34 @@ func (s *Service) tzErr(err error) {
 	s.emitStatus()
 }
 
-// lookupTimeZone asks where the server's address is, through the core.
-func lookupTimeZone(c config.Settings) (string, error) {
+// lookupPlace asks where the server's address is, through the core: the
+// IANA time zone and the two-letter country.
+func lookupPlace(c config.Settings) (zone, country string, err error) {
 	proxy := &url.URL{Scheme: "socks5", User: url.UserPassword(config.SocksUser, c.SocksPassword),
 		Host: fmt.Sprintf("127.0.0.1:%d", c.MixedPort)}
 	hc := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tzLookupURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, placeLookupURL, nil)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", i18n.E("time zone of the server: %w", "часовой пояс сервера: %w", err)
+		return "", "", i18n.E("the server's place: %w", "место сервера: %w", err)
 	}
 	defer resp.Body.Close()
 	var r struct {
-		Success  bool `json:"success"`
+		Success  bool   `json:"success"`
+		Country  string `json:"country_code"`
 		Timezone struct {
 			ID string `json:"id"`
 		} `json:"timezone"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil || !r.Success || r.Timezone.ID == "" {
-		return "", errors.New(i18n.T("time zone of the server: the lookup gave no answer", "часовой пояс сервера: сервис не ответил"))
+		return "", "", errors.New(i18n.T("the server's place: the lookup gave no answer", "место сервера: сервис не ответил"))
 	}
-	return r.Timezone.ID, nil
+	return r.Timezone.ID, r.Country, nil
 }
 
 // setTimeZone switches Windows to the IANA zone, remembering its own first.
@@ -145,7 +162,7 @@ func (s *Service) SetTimeZoneSync(on bool) error {
 		return s.restoreTimeZone()
 	}
 	if s.running() {
-		s.syncTimeZone()
+		s.syncPlace()
 	}
 	s.emitStatus()
 	return nil

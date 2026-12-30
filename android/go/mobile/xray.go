@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"hermes/internal/config"
 	"hermes/internal/i18n"
+	"hermes/internal/subscription"
 
 	"github.com/miekg/dns"
 	"github.com/xtls/xray-core/core"
@@ -24,7 +26,10 @@ import (
 // such server is a socks outbound of the core to Xray on 127.0.0.1
 // (config/xray.go). Its sockets are kept outside the VPN with protect().
 
-var xrayInstance *core.Instance
+var (
+	xrayInstance *core.Instance
+	xrayRuns     *config.Xray // what it runs
+)
 
 func init() {
 	_ = internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error {
@@ -39,44 +44,92 @@ func init() {
 // runXray (re)starts Xray for the config about to run; nil stops it.
 // Server domains are resolved here, with Android's resolver: Go's own has
 // no resolv.conf on Android. The names stay in TLS and the Host header.
-func runXray(x *config.Xray) error {
+func runXray(b *built) error {
 	stopXray()
-	if x == nil {
+	if b.xray == nil {
 		return nil
 	}
 	_ = os.Remove(xrayLog())
+	inst, runs, err := launchXray(b.xray, b)
+	if err != nil {
+		return err
+	}
+	xrayInstance, xrayRuns = inst, runs
+	return nil
+}
+
+// launchXray starts an Xray for x; b has the servers' tags and outbounds, to
+// remember which are refused. It tells what runs: without the refused.
+func launchXray(x *config.Xray, b *built) (*core.Instance, *config.Xray, error) {
 	// a server whose name doesn't resolve (blocked, gone) drops out alone:
 	// its socks port stays closed, the other servers work
 	run := *x
-	run.Servers = nil
+	run.Servers = append([]config.XrayServer(nil), x.Servers...)
+	run.Hosts = map[string]string{}
 	var failed []error
-	for _, srv := range x.Servers {
+	for i := range run.Servers {
+		srv := &run.Servers[i]
 		out, err := withAddress(srv.Outbound)
 		if err != nil {
 			xrayNote("%s: %v", srv.Tag, err)
 			failed = append(failed, err)
+			srv.Unresolved = true
 			continue
 		}
 		srv.Outbound = out
-		run.Servers = append(run.Servers, srv)
+		if srv.Via == "" {
+			echHosts(out, run.Hosts)
+		}
 	}
-	if len(run.Servers) == 0 {
-		return errors.Join(failed...)
+	if !run.Works() {
+		return nil, nil, errors.Join(failed...)
 	}
-	x = &run
-	cfg, err := x.Config()
-	if err != nil {
-		return err
+	// Xray refuses the whole config for one server it can't read: that one
+	// is left out and Xray started again
+	for {
+		cfg, err := run.Config()
+		if err != nil {
+			return nil, nil, err
+		}
+		if cfg, err = withLog(cfg); err != nil {
+			return nil, nil, err
+		}
+		inst, err := startInstance(cfg)
+		if err == nil {
+			return inst, &run, nil
+		}
+		bad := run.Refuse(err)
+		if bad == nil {
+			return nil, nil, i18n.E("Xray (XHTTP servers): %w", "Xray (XHTTP-серверы): %w", err)
+		}
+		xrayNote("%s: %s", bad.Tag, bad.Broken)
+		refusals.AddXray(&run, b.tags, b.outbounds)
+		if !run.Works() {
+			return nil, nil, &config.RefusedError{Tag: bad.Tag, Reason: bad.Broken}
+		}
 	}
-	if cfg, err = withLog(cfg); err != nil {
-		return err
+}
+
+// echHosts resolves the DNS servers an Xray outbound asks for its ECH
+// config, as withAddress does the server.
+func echHosts(raw json.RawMessage, hosts map[string]string) {
+	var o map[string]any
+	if json.Unmarshal(raw, &o) != nil {
+		return
 	}
-	inst, err := startInstance(cfg)
-	if err != nil {
-		return i18n.E("Xray (XHTTP servers): %w", "Xray (XHTTP-серверы): %w", err)
+	stream, _ := o["streamSettings"].(map[string]any)
+	for _, s := range []map[string]any{stream, subscription.DownloadSettings(o)} {
+		u, err := url.Parse(subscription.ECHServer(s))
+		if err != nil || u.Hostname() == "" || net.ParseIP(u.Hostname()) != nil || hosts[u.Hostname()] != "" {
+			continue
+		}
+		ip, err := resolveA(u.Hostname())
+		if err != nil {
+			xrayNote("%s: %v", u.Hostname(), err)
+			continue
+		}
+		hosts[u.Hostname()] = ip
 	}
-	xrayInstance = inst
-	return nil
 }
 
 // startInstance: Xray panics on some broken settings (a bad VLESS
@@ -101,7 +154,7 @@ func xrayRunningVersion() string {
 func stopXray() {
 	if xrayInstance != nil {
 		_ = xrayInstance.Close()
-		xrayInstance = nil
+		xrayInstance, xrayRuns = nil, nil
 	}
 }
 
@@ -198,32 +251,51 @@ func xrayServesLocked(b *built, key string) bool {
 func syncXrayLocked(b *built, key string) error {
 	want := xrayWantedLocked(b, key)
 	switch {
-	case want && xrayInstance == nil:
-		return runXray(b.xray)
-	case !want && xrayInstance != nil:
+	case want:
+		if xrayInstance == nil {
+			if err := runXray(b); err != nil {
+				return err
+			}
+		}
+		return xrayRuns.BrokenServer(b.tags[key])
+	case xrayInstance != nil:
 		stopXray()
 	}
 	return nil
 }
 
-// withAddress puts the server's IP into an Xray outbound, keeping its name
-// for TLS (serverName) and XHTTP (host).
+// withAddress puts the server's IP into an Xray outbound (and its XHTTP
+// download server's), keeping the name for TLS (serverName) and XHTTP (host).
 func withAddress(raw json.RawMessage) (json.RawMessage, error) {
 	var o map[string]any
 	if err := json.Unmarshal(raw, &o); err != nil {
 		return nil, err
 	}
-	settings, _ := o["settings"].(map[string]any)
-	host, _ := settings["address"].(string) // flat: SplitXray (upToDate)
+	settings, _ := o["settings"].(map[string]any) // flat: SplitXray (upToDate)
+	stream, _ := o["streamSettings"].(map[string]any)
+	if err := putAddress(settings, stream); err != nil {
+		return nil, err
+	}
+	if d := subscription.DownloadSettings(o); d != nil {
+		if err := putAddress(d, d); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(o)
+}
+
+// putAddress resolves the "address" of server; stream is how it is reached.
+func putAddress(server, stream map[string]any) error {
+	host, _ := server["address"].(string)
 	if host == "" || net.ParseIP(host) != nil {
-		return raw, nil
+		return nil
 	}
 	ip, err := resolveA(host)
 	if err != nil {
-		return nil, i18n.E("could not resolve %s: %w", "не удалось узнать адрес %s: %w", host, err)
+		return i18n.E("could not resolve %s: %w", "не удалось узнать адрес %s: %w", host, err)
 	}
-	settings["address"] = ip
-	if stream, ok := o["streamSettings"].(map[string]any); ok {
+	server["address"] = ip
+	if stream != nil {
 		for _, k := range []string{"tlsSettings", "realitySettings"} {
 			if t, ok := stream[k].(map[string]any); ok {
 				if s, _ := t["serverName"].(string); s == "" {
@@ -237,7 +309,7 @@ func withAddress(raw json.RawMessage) (json.RawMessage, error) {
 			}
 		}
 	}
-	return json.Marshal(o)
+	return nil
 }
 
 // resolveA asks the real network's DNS (through the VPN service) for an

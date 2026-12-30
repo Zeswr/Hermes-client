@@ -70,10 +70,14 @@ type backup struct {
 	SubSettings *subscription.Settings `json:"sub_settings,omitempty"`
 	CustomLists []config.CustomList    `json:"custom_lists,omitempty"`
 	GroupOrder  []string               `json:"group_order,omitempty"`
+	// Device: x-hwid (nil in older files)
+	Device *subscription.Device `json:"device,omitempty"`
 	// DNS servers (nil in older files: the current ones stay)
 	RemoteDNS *string `json:"remote_dns,omitempty"`
 	DirectDNS *string `json:"direct_dns,omitempty"`
 }
+
+const deviceOS = "android"
 
 // ExportAll returns subscriptions, chains, profiles, apps and settings as
 // JSON, for another phone. It holds the subscription links: keep it private.
@@ -83,7 +87,7 @@ func ExportAll() string {
 	b := backup{Hermes: 1, Subs: st.Subs, SelSub: st.SelSub, SelNode: st.SelNode, Chains: st.Chains,
 		Profiles: st.Profiles, ActiveProfile: st.ActiveProfile, AppsMode: st.AppsMode, AppsList: st.AppsList,
 		Language: st.Language, Stack: st.Stack, SubSettings: &st.SubSettings, CustomLists: st.CustomLists,
-		GroupOrder: st.GroupOrder, RemoteDNS: &st.RemoteDNS, DirectDNS: &st.DirectDNS}
+		Device: &subscription.Device{OS: deviceOS, ID: st.DeviceID, Secret: st.DeviceSecret}, GroupOrder: st.GroupOrder, RemoteDNS: &st.RemoteDNS, DirectDNS: &st.DirectDNS}
 	data, _ := json.MarshalIndent(b, "", "  ")
 	return string(data)
 }
@@ -110,7 +114,25 @@ func ImportAll(text string) error {
 		st.Stack, settings.Stack = b.Stack, b.Stack
 	}
 	if b.SubSettings != nil {
+		old := st.SubSettings
 		st.SubSettings = *b.SubSettings
+		if b.Device == nil { // the file knows nothing of these
+			st.SubSettings.HideDevice, st.SubSettings.OwnDevice = old.HideDevice, old.OwnDevice
+		}
+		if !b.Device.For(deviceOS) { // another device: this one keeps its name
+			st.SubSettings.DeviceModel = old.DeviceModel
+		}
+	}
+	if b.Device.For(deviceOS) {
+		st.DeviceID = b.Device.ID
+		if b.Device.Secret != "" {
+			st.DeviceSecret = b.Device.Secret
+		}
+	}
+	for i, x := range st.Subs {
+		if x.DeviceID != "" {
+			st.Subs[i].DeviceID = b.Device.OwnID(deviceOS, x.DeviceID, st.deviceSecret(), x.URL)
+		}
 	}
 	st.CustomLists, st.GroupOrder = b.CustomLists, b.GroupOrder
 	if b.RemoteDNS != nil && config.ValidateDNS(*b.RemoteDNS) == nil {

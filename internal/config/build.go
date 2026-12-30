@@ -44,6 +44,8 @@ type Settings struct {
 	Routing Routing `json:"-"`
 
 	MTU int `json:"mtu"`
+	// TunName names the TUN adapter; "" lets the core pick.
+	TunName string `json:"-"`
 	// Stack is the TUN's TCP/IP stack: "system" (default), "mixed", "gvisor".
 	Stack         string `json:"stack,omitempty"`
 	MixedPort     int    `json:"mixed_port"`
@@ -72,6 +74,9 @@ type Settings struct {
 	// DisableTUN leaves only the local inbounds. Development builds use
 	// it so the GUI can be exercised without touching the system's routing.
 	DisableTUN bool `json:"-"`
+	// Interface binds the core's sockets to a network adapter; "": it finds
+	// the default one.
+	Interface string `json:"-"`
 	// Android: the TUN is opened by the app's VpnService; the Windows-only
 	// options (system stack, strict route) are left to sing-box's defaults.
 	Android bool `json:"-"`
@@ -165,6 +170,7 @@ func Build(s Settings, nodes []subscription.Node) ([]byte, error) {
 		if err != nil {
 			return nil, i18n.E("server %s: %w", "сервер %s: %w", n.Tag, err)
 		}
+		onlyHTTP1(o)
 		if o["type"] == "direct" && len(o) == 2 {
 			plainDirect[n.Tag] = true
 		}
@@ -225,7 +231,7 @@ func Build(s Settings, nodes []subscription.Node) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := Validate(out); err != nil {
+	if err := validate(out, tags); err != nil {
 		return nil, i18n.E("config generator bug: %w", "внутренняя ошибка генератора: %w", err)
 	}
 	return out, nil
@@ -408,6 +414,9 @@ func buildInbounds(s Settings, nodes int) []any {
 		"strict_route": true, // also blocks DNS leaks via other adapters on Windows
 		"stack":        or(s.Stack, "system"),
 	}
+	if s.TunName != "" {
+		tun["interface_name"] = s.TunName
+	}
 	if s.Android {
 		delete(tun, "strict_route")
 		if s.Stack == "" {
@@ -468,6 +477,10 @@ func buildRoute(s Settings, tags []string, userRules, ruleSets []any) M {
 		"final":                   "proxy-out",
 		"auto_detect_interface":   true,
 		"default_domain_resolver": "dns-local",
+	}
+	if s.Interface != "" {
+		delete(route, "auto_detect_interface")
+		route["default_interface"] = s.Interface
 	}
 	if len(ruleSets) > 0 {
 		route["rule_set"] = ruleSets

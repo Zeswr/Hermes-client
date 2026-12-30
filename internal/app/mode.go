@@ -29,6 +29,7 @@ func (s *Service) SetProxyOnly(on bool) error {
 		return err
 	}
 	if on {
+		_ = s.restoreRegion()
 		_ = s.restoreTimeZone() // the zone follows the server only in TUN mode
 	}
 	return s.reconnect()

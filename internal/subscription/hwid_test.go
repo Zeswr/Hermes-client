@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"testing"
+
+	"hermes/internal/version"
 )
 
 // x-hwid goes out only when there is an ID, and in the form Remnawave takes.
@@ -17,6 +19,9 @@ func TestDeviceID(t *testing.T) {
 	var got []string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Values("x-hwid")
+		if r.UserAgent() != "Hermes/"+version.Version {
+			t.Errorf("User-Agent %q", r.UserAgent())
+		}
 	}))
 	defer srv.Close()
 	defer TrustTestServer(srv.Client().Transport)()

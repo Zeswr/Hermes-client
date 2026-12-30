@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"hermes/internal/config"
 	"hermes/internal/i18n"
 	"hermes/internal/subscription"
 )
@@ -65,7 +66,7 @@ func (s *Service) DeleteNode(subID, tag string) error {
 }
 
 // EditNode puts the server of an edited link in place of one of the manual
-// group; a new name carries the selection, chains and country with it.
+// group; a new name carries the selection, chains and rules with it.
 func (s *Service) EditNode(subID, tag, link string) (string, error) {
 	s.mu.Lock()
 	m := s.p.sub(subID)
@@ -86,6 +87,7 @@ func (s *Service) EditNode(subID, tag, link string) (string, error) {
 		if s.p.SelectedSub == subID && s.p.SelectedNode == tag {
 			s.p.SelectedNode = n.Tag
 		}
+		config.RenameServer(s.p.Profiles, config.ServerRef{Sub: subID, Tag: tag}, config.ServerRef{Sub: subID, Tag: n.Tag})
 		before := s.p.chainViews() // chains are named after their servers
 		for ci := range s.p.Chains {
 			c := &s.p.Chains[ci]
@@ -97,13 +99,13 @@ func (s *Service) EditNode(subID, tag, link string) (string, error) {
 				}
 			}
 		}
-		if s.p.SelectedSub == chainsID {
-			after := s.p.chainViews()
-			for ci, v := range before {
-				if v.Name == s.p.SelectedNode {
-					s.p.SelectedNode = after[ci].Name
-					break
-				}
+		after, picked := s.p.chainViews(), s.p.SelectedNode
+		for ci, v := range before {
+			if s.p.SelectedSub == chainsID && v.Name == picked {
+				s.p.SelectedNode = after[ci].Name
+			}
+			if v.Name != after[ci].Name { // rules follow
+				config.RenameServer(s.p.Profiles, config.ServerRef{Sub: chainsID, Tag: v.Name}, config.ServerRef{Sub: chainsID, Tag: after[ci].Name})
 			}
 		}
 	}

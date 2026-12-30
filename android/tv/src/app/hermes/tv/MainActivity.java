@@ -76,7 +76,7 @@ public class MainActivity extends Activity implements State.Listener, Listener {
     private String focusKey; // the row the remote was on, kept across redraws
     private String lastList = ""; // the servers are redrawn only when they change
     private String lastJson = "";
-    private boolean resumed;
+    private volatile boolean resumed;
 
     private final Runnable tick = new Runnable() { // speeds; "auto" may move to another server
         @Override
@@ -265,14 +265,30 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 });
         subHoursBox = setting(L.t("Каждые", "Every"), null, subHoursRow);
         settingsView.addView(subHoursBox, below(dp(10)));
-        subDirectRow = choices(new String[]{"tunnel", "direct"},
-                new String[]{L.t("Через VPN", "Through VPN"), L.t("Мимо VPN", "Past VPN")}, v -> {
-                    subDirect = v.getTag().equals("direct");
+        subDirectRow = choices(new String[]{"on", "off"}, new String[]{L.t("Вкл", "On"), L.t("Выкл", "Off")}, v -> {
+                    subDirect = v.getTag().equals("off");
                     saveSubs();
                 });
-        settingsView.addView(setting(L.t("Скачивать подписки", "Download subscriptions"),
-                L.t("Мимо VPN — напрямую из вашей сети: для панелей, которые не пускают адреса VPN.",
-                        "Past the VPN: directly from your network, for panels that refuse VPN addresses."), subDirectRow), below(dp(10)));
+        settingsView.addView(setting(L.t("Подписки через VPN", "Subscriptions via VPN"),
+                L.t("Выключено — напрямую: для панелей, которые не пускают адреса VPN.",
+                        "Off: directly, for panels that refuse VPN addresses."), subDirectRow), below(dp(10)));
+        // x-hwid and the device's name for panels
+        deviceRow = choices(new String[]{"on", "off", "name", "words", "number"},
+                new String[]{L.t("Вкл", "On"), L.t("Выкл", "Off"), L.t("Имя…", "Name…"),
+                        L.t("Два слова", "Two words"), L.t("Слово-число", "Word-number")}, v -> {
+                    if (v.getTag().equals("name")) editDeviceName();
+                    else if (v.getTag().equals("words") || v.getTag().equals("number")) newDeviceName(v.getTag().equals("words"));
+                    else saveDevice(v.getTag().equals("on"), deviceModel);
+                });
+        LinearLayout deviceCard = setting(L.t("Отправлять ID устройства", "Send device ID"), " ", deviceRow);
+        deviceHint = (TextView) deviceCard.getChildAt(1);
+        settingsView.addView(deviceCard, below(dp(10)));
+        ownDeviceRow = choices(new String[]{"on", "off"}, new String[]{L.t("Вкл", "On"), L.t("Выкл", "Off")},
+                v -> setOwnDevice(v.getTag().equals("on")));
+        ownDeviceCard = setting(L.t("Отдельный ID для каждой подписки", "Separate ID per subscription"),
+                L.t("Панели не свяжут подписки по ID и имени. Только для добавленных после включения: остальные сохранят свой ID.",
+                        "Panels can't link your subscriptions by the ID and the name. Only for ones added after turning it on: the others keep their ID."), ownDeviceRow);
+        settingsView.addView(ownDeviceCard, below(dp(10)));
         // updates from GitHub: the version, a check; found ones are offered
         updater = new Updater(this, "tv");
         updRow = choices(new String[]{"check"}, new String[]{L.t("Проверить", "Check")},
@@ -289,7 +305,7 @@ public class MainActivity extends Activity implements State.Listener, Listener {
         for (Button b : new Button[]{tabServers, tabLogs, tabSettings}) b.setNextFocusUpId(connect.getId());
         pingLink.setNextFocusUpId(tabServers.getId());
         logs.setNextFocusUpId(tabLogs.getId());
-        for (LinearLayout r : new LinearLayout[]{langRow, stackRow, dnsRow, subAutoRow, subHoursRow, subDirectRow, updRow}) {
+        for (LinearLayout r : new LinearLayout[]{langRow, stackRow, dnsRow, subAutoRow, subHoursRow, subDirectRow, deviceRow, ownDeviceRow, updRow}) {
             for (int i = 0; i < r.getChildCount(); i++) r.getChildAt(i).setId(View.generateViewId());
         }
         for (int i = 0; i < langRow.getChildCount(); i++) langRow.getChildAt(i).setNextFocusUpId(tabSettings.getId());
@@ -342,6 +358,8 @@ public class MainActivity extends Activity implements State.Listener, Listener {
 
     private void refresh() {
         bg.execute(() -> {
+            String notice = resumed ? Mobile.takeNotice() : "";
+            if (!notice.isEmpty()) main.post(() -> Toast.makeText(this, notice, Toast.LENGTH_LONG).show());
             String json = Mobile.status();
             main.post(() -> render(json));
         });
@@ -370,6 +388,16 @@ public class MainActivity extends Activity implements State.Listener, Listener {
         subHours = st.optInt("sub_minutes", 720) / 60;
         subDirect = st.optBoolean("sub_direct");
         subUA = st.optString("sub_user_agent");
+        sendDevice = st.optBoolean("send_device", true);
+        deviceModel = st.optString("device_model");
+        deviceName = st.optString("device_name");
+        markChoices(deviceRow, sendDevice ? "on" : "off");
+        markChoices(ownDeviceRow, st.optBoolean("own_device") ? "on" : "off");
+        ownDeviceCard.setVisibility(sendDevice ? View.VISIBLE : View.GONE);
+        for (int i = 2; i < deviceRow.getChildCount(); i++) deviceRow.getChildAt(i).setVisibility(sendDevice ? View.VISIBLE : View.GONE);
+        deviceHint.setText(L.t("Случайный x-hwid, без данных о приставке. Без него панель с лимитом устройств может не отдать подписку.",
+                "A random x-hwid, nothing from the box. Panels with a device limit may refuse without it.")
+                + (sendDevice ? "\n" + L.t("Имя в панели: ", "Name in the panel: ") + (deviceModel.isEmpty() ? deviceName : deviceModel) : ""));
         remoteDNS = st.optString("remote_dns");
         directDNS = st.optString("direct_dns");
         dnsHint.setText(L.t("Для сайтов (через сервер): ", "For sites (through the server): ")
@@ -378,7 +406,7 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 + (directDNS.isEmpty() ? L.t("по умолчанию, системный", "default, the system's") : directDNS));
         markChoices(subAutoRow, subAuto ? "on" : "off");
         markChoices(subHoursRow, String.valueOf(subHours));
-        markChoices(subDirectRow, subDirect ? "direct" : "tunnel");
+        markChoices(subDirectRow, subDirect ? "off" : "on");
         subHoursBox.setVisibility(subAuto ? View.VISIBLE : View.GONE);
         dot.setBackground(circle(running ? ACCENT : s == State.FAILED ? BAD : busy ? ACCENT_LINE : DIM));
         state.setText(busy ? L.t("Подключение…", "Connecting…") : running ? L.t("Подключено", "Connected") : s == State.FAILED ? L.t("Ошибка", "Error") : L.t("Отключено", "Disconnected"));
@@ -427,6 +455,16 @@ public class MainActivity extends Activity implements State.Listener, Listener {
             View h = subHeader(sub, holds, open);
             block.addView(h);
             if (h.getTag().equals(focusKey)) restore = h;
+            JSONObject info = sub.optJSONObject("info");
+            String support = info == null ? "" : info.optString("support");
+            String message = info == null ? "" : info.optString("message");
+            if (message.equals(getSharedPreferences("ui", MODE_PRIVATE).getString("message:" + id, ""))) message = "";
+            if (!message.isEmpty()) {
+                TextView m = text(message, 15, TEXT);
+                m.setBackground(box(ACCENT_SOFT, ACCENT_LINE, 1, 10));
+                m.setPadding(dp(14), dp(8), dp(14), dp(8));
+                block.addView(m, below(dp(4)));
+            }
             if (!open) {
                 list.addView(block, below(i == 0 ? 0 : dp(10)));
                 continue;
@@ -444,6 +482,34 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 first = r;
                 if (r.getTag().equals(focusKey)) restore = r;
             }
+            if (!support.isEmpty()) {
+                Button help = link(L.t("Поддержка", "Support"), v -> linkDialog(L.t("Поддержка", "Support"), support));
+                help.setTag("support:" + id);
+                tools.addView(help, first == null ? beside(0) : beside(dp(8)));
+                if (first == null) first = help;
+                if (help.getTag().equals(focusKey)) restore = help;
+            }
+            JSONArray links = info == null ? null : info.optJSONArray("links");
+            if (!message.isEmpty() && links != null && links.length() > 0) {
+                Button l = link(L.t("Ссылка", "Link"), v -> messageLinks(links));
+                l.setTag("link:" + id);
+                tools.addView(l, first == null ? beside(0) : beside(dp(8)));
+                if (first == null) first = l;
+                if (l.getTag().equals(focusKey)) restore = l;
+            }
+            if (!message.isEmpty()) {
+                String shown = message;
+                Button x = link(L.t("Скрыть сообщение", "Hide message"), v -> {
+                    getSharedPreferences("ui", MODE_PRIVATE).edit().putString("message:" + id, shown).apply();
+                    lastList = "";
+                    h.requestFocus();
+                    if (!lastJson.isEmpty()) render(lastJson);
+                });
+                x.setTag("message:" + id);
+                tools.addView(x, first == null ? beside(0) : beside(dp(8)));
+                if (first == null) first = x;
+                if (x.getTag().equals(focusKey)) restore = x;
+            }
             boolean chains = sub.optBoolean("chains");
             Button del = link(sub.optBoolean("manual") || chains ? L.t("Удалить все", "Delete all") : L.t("Удалить", "Delete"), v -> confirmDelete(sub));
             del.setTextColor(BAD);
@@ -460,14 +526,20 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 tools.addView(hint, new LinearLayout.LayoutParams(0, -2, 1));
             }
             block.addView(tools, below(0));
+            JSONArray nodes = sub.optJSONArray("nodes");
             if (sub.optBoolean("can_auto")) {
+                // the best ping of its servers (which one: in the card and "· auto")
+                int best = 0;
+                for (int j = 0; nodes != null && j < nodes.length(); j++) {
+                    int d = nodes.optJSONObject(j).optInt("delay");
+                    if (d > 0 && (best == 0 || d < best)) best = d;
+                }
                 boolean chosen = holds && selNode.equals("auto");
-                View r = nodeRow(id, "auto", L.t("Авто", "Auto"), L.t("самый быстрый", "fastest"),
-                        chosen && !autoNow.isEmpty() ? "→ " + autoNow : "", 0, "", chosen, false, true);
+                View r = nodeRow(id, "auto", L.t("Авто", "Auto"), L.t("самый быстрый", "fastest"), "",
+                        best, "", chosen, false, true);
                 block.addView(r, below(dp(6)));
                 if (r.getTag().equals(focusKey)) restore = r;
             }
-            JSONArray nodes = sub.optJSONArray("nodes");
             for (int j = 0; nodes != null && j < nodes.length(); j++) {
                 JSONObject n = nodes.optJSONObject(j);
                 String tag = n.optString("tag");
@@ -489,6 +561,7 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                     type = hops.length() + L.t(" серв. · ", " servers · ") + type;
                     country = "";
                 }
+                if (!n.optString("refused").isEmpty()) type = L.t("неисправен · ", "broken · ") + type;
                 View r = nodeRow(id, tag, label, type + (picked ? L.t(" · авто", " · auto") : ""), "",
                         n.optInt("delay"), country, chosen, picked, false);
                 if (chains) {
@@ -545,6 +618,8 @@ public class MainActivity extends Activity implements State.Listener, Listener {
         meta.setSingleLine(true);
         meta.setEllipsize(TextUtils.TruncateAt.END);
         t.addView(meta);
+        String device = sub.optString("device"); // has an ID of its own
+        if (!device.isEmpty()) t.addView(mono(L.t("Устройство: ", "Device: ") + device, 12, DIM));
         h.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
         if (holds) {
             TextView pill = mono(L.t("АКТИВНА", "ACTIVE"), 11, ON_ACCENT);
@@ -868,6 +943,52 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 .show();
     }
 
+    /** The links of the service's message: the only one, or a choice. */
+    private void messageLinks(JSONArray links) {
+        String title = L.t("Ссылка", "Link");
+        if (links.length() == 1) {
+            linkDialog(title, links.optString(0));
+            return;
+        }
+        String[] items = new String[links.length()];
+        for (int i = 0; i < items.length; i++) items[i] = links.optString(i);
+        new AlertDialog.Builder(this).setTitle(title).setItems(items, (d, i) -> linkDialog(title, items[i])).show();
+    }
+
+    /** A link as a QR code: a TV box rarely has a browser. */
+    private void linkDialog(String title, String link) {
+        LinearLayout box = vertical();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(24), dp(16), dp(24), dp(8));
+        ImageView qr = new ImageView(this);
+        box.addView(qr, new LinearLayout.LayoutParams(dp(220), dp(220)));
+        TextView url = mono(link, 16, TEXT);
+        url.setGravity(Gravity.CENTER);
+        url.setPadding(0, dp(12), 0, dp(4));
+        box.addView(url);
+        TextView hint = text(L.t("Отсканируйте телефоном.", "Scan with a phone."), 14, MUTED);
+        hint.setGravity(Gravity.CENTER);
+        box.addView(hint);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(box)
+                .setPositiveButton(L.t("Готово", "Done"), null)
+                .show();
+        bg.execute(() -> {
+            try {
+                byte[] png = Mobile.qr(link);
+                Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
+                main.post(() -> {
+                    BitmapDrawable bd = new BitmapDrawable(getResources(), bmp);
+                    bd.setFilterBitmap(false); // sharp modules when scaled up
+                    qr.setImageDrawable(bd);
+                });
+            } catch (Exception e) {
+                toast(e.getMessage());
+            }
+        });
+    }
+
     /** QR code and address of the page where a phone or computer pastes the link. */
     private void addDialog() {
         LinearLayout box = vertical();
@@ -955,6 +1076,65 @@ public class MainActivity extends Activity implements State.Listener, Listener {
                 toast(e.getMessage());
             }
         });
+    }
+
+    private LinearLayout deviceRow, ownDeviceRow, ownDeviceCard;
+    private TextView deviceHint;
+    private boolean sendDevice = true;
+    private String deviceModel = "", deviceName = "";
+
+    private void saveDevice(boolean send, String model) {
+        bg.execute(() -> {
+            try {
+                Mobile.setDevice(send, model);
+                toast(L.t("Сохранено", "Saved"));
+            } catch (Exception e) {
+                toast(e.getMessage());
+            }
+            refresh();
+        });
+    }
+
+    private void setOwnDevice(boolean on) {
+        bg.execute(() -> {
+            try {
+                Mobile.setOwnDevice(on);
+                toast(L.t("Сохранено", "Saved"));
+            } catch (Exception e) {
+                toast(e.getMessage());
+            }
+            refresh();
+        });
+    }
+
+    /** Another made-up name: "Amber Fox" or "river-54". */
+    private void newDeviceName(boolean twoWords) {
+        bg.execute(() -> {
+            try {
+                Mobile.newDeviceName(twoWords);
+            } catch (Exception e) {
+                toast(e.getMessage());
+            }
+            refresh();
+        });
+    }
+
+    private void editDeviceName() {
+        android.widget.EditText e = new android.widget.EditText(this);
+        e.setSingleLine(true);
+        e.setText(deviceModel);
+        e.setSelection(e.getText().length());
+        e.setHint(deviceName);
+        LinearLayout box = vertical();
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(text(L.t("Латиница, цифры и знаки. Пусто — придуманное.", "Latin letters, digits and signs. Empty: the made-up one."), 13, MUTED));
+        box.addView(e, below(dp(8)));
+        new AlertDialog.Builder(this)
+                .setTitle(L.t("Имя устройства в панели", "Device name in the panel"))
+                .setView(box)
+                .setPositiveButton(L.t("Сохранить", "Save"), (d, w) -> saveDevice(sendDevice, e.getText().toString()))
+                .setNegativeButton(L.t("Отмена", "Cancel"), null)
+                .show();
     }
 
     private LinearLayout dnsRow;

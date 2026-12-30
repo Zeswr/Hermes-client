@@ -27,6 +27,8 @@ type Sub struct {
 	Info *subscription.UserInfo `json:"info,omitempty"`
 	// Ordered: the user moved its servers; a refresh keeps their order.
 	Ordered bool `json:"ordered,omitempty"`
+	// DeviceID: its own x-hwid (subscription.OwnDeviceID); "": the common one.
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 // AutoNode, picked instead of a server, lets the core choose the fastest
@@ -68,6 +70,27 @@ func (s *Sub) applyTitle(title string) {
 	if title != "" && auto {
 		s.Name, s.AutoName = title, false
 	}
+}
+
+// byLink finds a subscription by its link.
+func (p *Persisted) byLink(link string) *Sub {
+	for i := range p.Subs {
+		if p.Subs[i].URL != "" && subscription.SameLink(p.Subs[i].URL, link) {
+			return &p.Subs[i]
+		}
+	}
+	return nil
+}
+
+// moveSub gives a subscription its new link; the rest of it stays. Not when
+// another one has that link already: there would be two of the same.
+func (p *Persisted) moveSub(s *Sub, link string) {
+	if link == "" || p.byLink(link) != nil {
+		return
+	}
+	s.AutoName = s.AutoName || s.Name == subName("", s.URL, 0) // see applyTitle
+	s.URL = link
+	p.Moved = subscription.AddMoved(p.Moved, link)
 }
 
 // liveCountries is Countries without servers that are gone.

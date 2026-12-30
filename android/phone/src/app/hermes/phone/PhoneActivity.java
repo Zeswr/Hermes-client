@@ -102,7 +102,7 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
     private Button connect;
     private LinearLayout list;
     private String lastList = "";
-    private boolean resumed;
+    private volatile boolean resumed;
 
     private final Runnable tick = new Runnable() { // speeds; "auto" may move to another server
         @Override
@@ -219,6 +219,8 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
 
     void refresh() {
         bg.execute(() -> {
+            String notice = resumed ? Mobile.takeNotice() : "";
+            if (!notice.isEmpty()) main.post(() -> Toast.makeText(this, notice, Toast.LENGTH_LONG).show());
             String status = Mobile.status();
             String routingJSON = Mobile.routing();
             main.post(() -> {
@@ -413,6 +415,12 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
         meta.setEllipsize(TextUtils.TruncateAt.END);
         meta.setPadding(ui.dp(20), 0, 0, 0);
         t.addView(meta);
+        String device = sub.optString("device"); // has an ID of its own
+        if (!device.isEmpty()) {
+            TextView d = ui.mono(L.t("Устройство: ", "Device: ") + device, 11, DIM);
+            d.setPadding(ui.dp(20), 0, 0, 0);
+            t.addView(d);
+        }
         head.addView(t, ui.fill());
         if (holds) {
             TextView pill = ui.mono(L.t("АКТИВНА", "ACTIVE"), 10, ON_ACCENT);
@@ -432,6 +440,8 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
             refresh();
         });
         block.addView(head);
+        String message = message(sub);
+        if (!message.isEmpty()) block.addView(messageBox(id, message, sub.optJSONObject("info").optJSONArray("links")), ui.below(ui.dp(4)));
         if (!open) return block;
 
         JSONArray nodes = sub.optJSONArray("nodes");
@@ -469,6 +479,7 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
                 type = hops.length() + L.t(" серв. · ", " servers · ") + type;
                 country = "";
             }
+            if (!n.optString("refused").isEmpty()) type = L.t("неисправен · ", "broken · ") + type;
             View row = nodeRow(id, tag, label, type + (picked ? L.t(" · авто", " · auto") : ""), "",
                     n.optInt("delay"), country, chosen, false, sub.optBoolean("chains"));
             Runnable menu;
@@ -559,11 +570,81 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
         });
     }
 
-    /** ⋮ of a subscription: refresh, copy links, delete. */
+    /** The message of the subscription's service, "" if none or hidden. */
+    private String message(JSONObject sub) {
+        JSONObject info = sub.optJSONObject("info");
+        String m = info == null ? "" : info.optString("message");
+        return m.equals(getSharedPreferences("ui", MODE_PRIVATE).getString("message:" + sub.optString("id"), "")) ? "" : m;
+    }
+
+    /** ×: hidden until the service sends another one. */
+    private View messageBox(String id, String message, JSONArray links) {
+        LinearLayout box = ui.horizontal();
+        box.setGravity(Gravity.TOP);
+        box.setBaselineAligned(false);
+        box.setPadding(ui.dp(12), ui.dp(6), ui.dp(2), ui.dp(6));
+        box.setBackground(ui.box(ACCENT_SOFT, ACCENT_LINE, 1, 10));
+        android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder(message);
+        for (int i = 0; links != null && i < links.length(); i++) {
+            String l = links.optString(i);
+            int at = message.indexOf(l);
+            if (at < 0) { // sent apart from the message
+                at = text.append("\n").length();
+                text.append(L.t("Открыть ссылку", "Open link"));
+                link(text, l, at, text.length());
+            }
+            for (int p = message.indexOf(l); p >= 0; p = message.indexOf(l, p + l.length())) link(text, l, p, p + l.length());
+        }
+        TextView m = ui.text("", 14, TEXT);
+        m.setText(text);
+        m.setLinkTextColor(ACCENT);
+        m.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        m.setTextIsSelectable(true);
+        if (links != null) m.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+        box.addView(m, ui.fill());
+        TextView x = ui.text("×", 20, MUTED);
+        x.setGravity(Gravity.CENTER);
+        x.setContentDescription(L.t("Скрыть сообщение", "Hide the message"));
+        x.setBackground(ui.pressable(ui.box(0, 0, 0, 99)));
+        x.setOnClickListener(v -> {
+            getSharedPreferences("ui", MODE_PRIVATE).edit().putString("message:" + id, message).apply();
+            lastList = "";
+            refresh();
+        });
+        box.addView(x, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(30)));
+        return box;
+    }
+
+    private void link(android.text.SpannableStringBuilder text, String link, int from, int to) {
+        // one link may begin another: the longer one stays
+        for (android.text.style.ClickableSpan s : text.getSpans(from, to, android.text.style.ClickableSpan.class)) {
+            if (text.getSpanEnd(s) - text.getSpanStart(s) >= to - from) return;
+            text.removeSpan(s);
+        }
+        text.setSpan(new android.text.style.ClickableSpan() {
+            @Override
+            public void onClick(View v) {
+                openLink(link);
+            }
+        }, from, to, 0);
+    }
+
+    private void openLink(String link) {
+        try {
+            if (link.startsWith("https://")) startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link)));
+        } catch (Exception e) { // no browser
+            copy(link);
+        }
+    }
+
+    /** ⋮ of a subscription: refresh, support, copy links, delete. */
     private void subMenu(View anchor, JSONObject sub) {
         String id = sub.optString("id");
         PopupMenu m = new PopupMenu(this, anchor);
         if (sub.optBoolean("has_url")) m.getMenu().add(0, 1, 0, L.t("Обновить", "Refresh"));
+        JSONObject info = sub.optJSONObject("info");
+        String support = info == null ? "" : info.optString("support");
+        if (!support.isEmpty()) m.getMenu().add(0, 5, 0, L.t("Поддержка", "Support"));
         if (sub.optBoolean("has_url")) m.getMenu().add(0, 3, 0, L.t("Копировать ссылку подписки", "Copy subscription link"));
         if (!sub.optBoolean("chains")) m.getMenu().add(0, 4, 0, L.t("Копировать ссылки серверов", "Copy server links"));
         m.getMenu().add(0, 2, 0, sub.optBoolean("manual") || sub.optBoolean("chains") ? L.t("Удалить все", "Delete all") : L.t("Удалить", "Delete"));
@@ -571,6 +652,8 @@ public class PhoneActivity extends Activity implements State.Listener, Listener 
             if (item.getItemId() == 1) {
                 toast(L.t("Обновляю…", "Refreshing…"));
                 run(() -> Mobile.refreshSubscription(id), L.t("Подписка обновлена", "Subscription refreshed"));
+            } else if (item.getItemId() == 5) {
+                openLink(support);
             } else if (item.getItemId() == 3) {
                 copy(sub.optString("url"));
             } else if (item.getItemId() == 4) {

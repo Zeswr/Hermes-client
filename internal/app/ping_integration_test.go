@@ -58,7 +58,7 @@ func TestUnifiedDelayThroughPingInbound(t *testing.T) {
 	}
 	t.Cleanup(func() { m.Stop(context.Background()) })
 
-	res := ping.ViaInbound(s, []string{"A", "B"})
+	res := ping.ViaInbound(s, []string{"A", "B"}, nil)
 	if res["A"].Delay <= 0 || res["B"].Delay <= 0 || len(res["A"].Country) != 2 {
 		t.Fatalf("ping results %+v", res)
 	}
@@ -76,7 +76,7 @@ func TestUnifiedDelayThroughPingInbound(t *testing.T) {
 	// a wrong user is rejected by the ping inbound, not routed anywhere
 	bad := s
 	bad.SocksPassword = "wrong"
-	if r := ping.ViaInbound(bad, []string{"A"}); r["A"].Delay != -1 || r["A"].Country != "" {
+	if r := ping.ViaInbound(bad, []string{"A"}, nil); r["A"].Delay != -1 || r["A"].Country != "" {
 		t.Errorf("wrong password: %v", r)
 	}
 }

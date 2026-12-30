@@ -2,7 +2,6 @@ package subscription
 
 import (
 	"context"
-	"crypto/rand"
 	"net"
 	"strings"
 	"time"
@@ -19,6 +18,11 @@ type Settings struct {
 	// that refuse VPN addresses); otherwise through it while connected.
 	Direct    bool   `json:"direct,omitempty"`
 	UserAgent string `json:"user_agent,omitempty"` // "": UserAgent
+	// HideDevice: send no x-hwid and x-device-model
+	HideDevice  bool   `json:"hide_device,omitempty"`
+	DeviceModel string `json:"device_model,omitempty"` // "": DeviceName
+	// OwnDevice: subscriptions added from now on get an ID of their own
+	OwnDevice bool `json:"own_device,omitempty"`
 }
 
 // DefaultHours is the interval until one is set; MinMinutes..MaxMinutes the
@@ -53,16 +57,13 @@ func (s Settings) Agent() string {
 	return UserAgent
 }
 
-// NewDeviceID is the x-hwid of this installation: random, nothing of the
-// hardware. Panels tell a user's devices apart by it (Remnawave wants 10–64
-// Latin letters, digits, "=" or "-").
-func NewDeviceID() string { return rand.Text() }
-
 // FetchOptions: how Fetch reaches the panel.
 type FetchOptions struct {
 	UserAgent string // "": UserAgent
 	// DeviceID is sent as x-hwid; "": not sent
 	DeviceID string
+	// DeviceModel is sent as x-device-model with it
+	DeviceModel string
 	// Dial replaces the system dialer (to reach the panel past the tunnel)
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }

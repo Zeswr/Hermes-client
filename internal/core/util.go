@@ -117,6 +117,33 @@ func ReadyAddr(config []byte) string {
 	return ""
 }
 
+// LastAddr is the Clash API's address: sing-box opens it as the last step of
+// its start, after the TUN and the inbounds, so once it answers the core is
+// up. "" if the config has none, or something else holds the port now.
+func LastAddr(config []byte) string {
+	var c struct {
+		Experimental struct {
+			ClashAPI struct {
+				ExternalController string `json:"external_controller"`
+			} `json:"clash_api"`
+		} `json:"experimental"`
+	}
+	if json.Unmarshal(config, &c) != nil {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(c.Experimental.ClashAPI.ExternalController)
+	if err != nil {
+		return ""
+	}
+	addr := net.JoinHostPort(loopbackFor(host), port)
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return ""
+	}
+	l.Close()
+	return addr
+}
+
 func loopbackFor(listen string) string {
 	switch listen {
 	case "", "0.0.0.0", "::":

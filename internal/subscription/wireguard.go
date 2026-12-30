@@ -83,6 +83,9 @@ func (e *wgEndpoint) check() error {
 		if p.PreSharedKey != "" && !wgKey(p.PreSharedKey) {
 			return errors.New(i18n.T("WireGuard: invalid preshared key", "WireGuard: неверный общий ключ"))
 		}
+		if n := len(p.Reserved); n != 0 && n != 3 {
+			return errors.New(i18n.T("WireGuard: reserved must be 3 bytes", "WireGuard: reserved должен быть из 3 байт"))
+		}
 		if len(p.AllowedIPs) == 0 {
 			p.AllowedIPs = []string{"0.0.0.0/0", "::/0"}
 		}
@@ -236,13 +239,31 @@ func parseWireGuardLink(l *rawLink) (*wgEndpoint, error) {
 		e.Peers[0].PersistentKeepaliveInterval = ka
 	}
 	if r := getFold(l, "reserved"); r != "" {
-		for _, v := range splitList(r) {
-			if b, err := strconv.Atoi(v); err == nil && b >= 0 && b < 256 {
-				e.Peers[0].Reserved = append(e.Peers[0].Reserved, b)
-			}
+		if e.Peers[0].Reserved = reservedBytes(r); e.Peers[0].Reserved == nil {
+			return nil, i18n.E("WireGuard: invalid reserved %q", "WireGuard: неверный reserved %q", truncate(r))
 		}
 	}
 	return e, e.check()
+}
+
+// reservedBytes reads "1,2,3" or its base64 form ("AQID", as sing-box and
+// WARP tools write it); nil when it is neither.
+func reservedBytes(s string) []int {
+	var out []int
+	if b, err := decodeBase64([]byte(s)); err == nil && len(b) == 3 && !strings.Contains(s, ",") {
+		for _, v := range b {
+			out = append(out, int(v))
+		}
+		return out
+	}
+	for _, v := range splitList(strings.Trim(s, "[]")) {
+		b, err := strconv.Atoi(v)
+		if err != nil || b < 0 || b > 255 {
+			return nil
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 // getFold reads a link parameter whatever its letter case (publicKey,
@@ -270,6 +291,9 @@ func wgFromJSON(raw json.RawMessage) (*wgEndpoint, error) {
 		for _, p := range peers {
 			if pm, ok := p.(map[string]any); ok {
 				listable(pm, "allowed_ips")
+				if s, ok := pm["reserved"].(string); ok {
+					pm["reserved"] = reservedBytes(s)
+				}
 			}
 		}
 	}

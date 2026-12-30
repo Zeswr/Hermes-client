@@ -1,13 +1,19 @@
 ## What's new
 
-- **Pinned certificates** (PC, Android, TV): links with `pinSHA256` (Hysteria2) and `pcs` / `vcn` (VLESS) work, so a server with a self-signed certificate can be verified instead of skipping the check with `insecure`.
-- **Device ID for subscriptions** (PC, Android, TV): the `x-hwid` header lets panels with a device limit tell your devices apart. It is a random ID made by Hermes; nothing is read from the hardware.
+- **Subscriptions follow the panel to a new address** (PC, Android, TV): when a panel sends the `New-Url` header, Hermes replaces the saved link by itself. The name, the order and the selected server stay.
+- **Messages and support from your service** (PC, Android, TV): if the panel sends the `Announce` or `Support-Url` header, its message appears under the subscription (links in it can be opened), and "Support" opens the help link (on TV, a QR code).
+- **Device name and ID** (PC, Android, TV): choose the name a panel shows for your device, or use a made-up one like "Amber Fox" or "river-54" (another in one click); nothing is read from the hardware. Sending the ID and the name can be turned off, or each new subscription can get its own.
+- **Backup keeps the device ID** (PC, Android): after moving your settings to a new folder or reinstalling, the panel still sees the same device.
+- **Server's country** (PC): Windows can take the server's country as its region while connected, for the programs that go by it. Date formats and the language stay. Off by default, next to the time zone.
 - Fixes and improvements.
 
 ## Что нового
 
-- **Закрепление сертификатов** (ПК, Android, TV): работают ссылки с `pinSHA256` (Hysteria2) и `pcs` / `vcn` (VLESS). Сервер с самоподписанным сертификатом теперь можно проверять, а не отключать проверку через `insecure`.
-- **ID устройства для подписок** (ПК, Android, TV): по заголовку `x-hwid` панели с лимитом устройств различают ваши устройства. ID случайный, его создаёт Hermes, данные о железе не читаются.
+- **Подписка сама переезжает на новый адрес** (ПК, Android, TV): если панель присылает заголовок `New-Url`, Hermes сам заменит сохранённую ссылку. Имя, порядок и выбранный сервер останутся.
+- **Сообщения и поддержка от сервиса** (ПК, Android, TV): если панель присылает заголовок `Announce` или `Support-Url`, под подпиской видно сообщение (ссылки в нём открываются), а «Поддержка» открывает ссылку на помощь (на TV — QR-код).
+- **Имя и ID устройства** (ПК, Android, TV): можно задать имя, под которым устройство видно в панели, или взять придуманное вроде «Amber Fox» или «river-54» (другое — одним нажатием); данные о железе не читаются. Отправку ID и имени можно выключить или давать каждой новой подписке свои.
+- **ID устройства в переносе настроек** (ПК, Android): после переезда в новую папку или переустановки панель видит то же устройство.
+- **Страна сервера** (ПК): на время подключения Windows может брать страну сервера как свой регион, для программ, которые её смотрят. Форматы дат и язык не меняются. По умолчанию выключено, настройка рядом с часовым поясом.
 - Исправления и улучшения.
 
 ## Verify / Проверка подлинности

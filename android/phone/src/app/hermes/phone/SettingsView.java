@@ -264,6 +264,34 @@ final class SettingsView {
         });
         card.addView(row(L.t("Через VPN", "Via VPN"), subTunnelSw), ui.below(ui.dp(8)));
 
+        deviceSw = toggle();
+        deviceSw.setOnCheckedChangeListener((v, on) -> {
+            if (on != sendDevice) saveDevice(on, deviceModel);
+        });
+        card.addView(row(L.t("Отправлять ID устройства", "Send device ID"), deviceSw), ui.below(ui.dp(8)));
+        card.addView(note(L.t("Случайный x-hwid, без данных о телефоне. Без него панель с лимитом устройств может не отдать подписку.",
+                "A random x-hwid, nothing from the phone. Panels with a device limit may refuse without it.")));
+        deviceBox = ui.vertical();
+        deviceBox.addView(note(L.t("Имя устройства в панели. Пусто — придуманное.", "Device name in the panel. Empty: the made-up one.")));
+        LinearLayout name = ui.horizontal();
+        deviceName = ui.input("", false);
+        name.addView(deviceName, ui.fill());
+        name.addView(ui.secondary(L.t("Сохранить", "Save"), v -> saveDevice(sendDevice, deviceName.getText().toString())), ui.beside(ui.dp(8)));
+        deviceBox.addView(name, ui.below(ui.dp(4)));
+        LinearLayout roll = ui.horizontal();
+        roll.setGravity(android.view.Gravity.END);
+        roll.addView(ui.link(L.t("Два слова", "Two words"), v -> newName(true)));
+        roll.addView(ui.link(L.t("Слово-число", "Word-number"), v -> newName(false)), ui.beside(ui.dp(8)));
+        deviceBox.addView(roll, ui.below(0));
+        ownDeviceSw = toggle();
+        ownDeviceSw.setOnCheckedChangeListener((v, on) -> {
+            if (on != ownDevice) a.run(() -> Mobile.setOwnDevice(on), L.t("Сохранено", "Saved"));
+        });
+        deviceBox.addView(row(L.t("Отдельный ID для каждой подписки", "Separate ID per subscription"), ownDeviceSw), ui.below(ui.dp(8)));
+        deviceBox.addView(note(L.t("Панели не свяжут подписки по ID и имени. Только для добавленных после включения: остальные сохранят свой ID.",
+                "Panels can't link your subscriptions by the ID and the name. Only for ones added after turning it on: the others keep their ID.")));
+        card.addView(deviceBox, ui.below(ui.dp(4)));
+
         // User-Agent, folded away
         LinearLayout ua = ui.horizontal();
         subUA = ui.input("User-Agent", false);
@@ -279,6 +307,23 @@ final class SettingsView {
         card.addView(more, ui.below(ui.dp(4)));
         card.addView(ua);
         subsCol.addView(card);
+    }
+
+    private android.widget.Switch deviceSw, ownDeviceSw;
+    private boolean ownDevice;
+    private android.widget.EditText deviceName;
+    private LinearLayout deviceBox;
+    private boolean sendDevice = true;
+    private String deviceModel = "";
+
+    /** Another made-up name: "Amber Fox" or "river-54". */
+    private void newName(boolean twoWords) {
+        deviceName.clearFocus(); // to show it
+        a.run(() -> Mobile.newDeviceName(twoWords), L.t("Сохранено", "Saved"));
+    }
+
+    private void saveDevice(boolean send, String model) {
+        a.run(() -> Mobile.setDevice(send, model), L.t("Сохранено", "Saved"));
     }
 
     private android.widget.Switch subAutoSw, subTunnelSw;
@@ -357,6 +402,14 @@ final class SettingsView {
             subUnitBtn.setText(unitName(subUnit) + " ▾");
         }
         subHoursRow.setVisibility(subAuto ? View.VISIBLE : View.GONE);
+        sendDevice = st.optBoolean("send_device", true);
+        deviceModel = st.optString("device_model");
+        deviceSw.setChecked(sendDevice);
+        ownDevice = st.optBoolean("own_device");
+        ownDeviceSw.setChecked(ownDevice);
+        deviceBox.setVisibility(sendDevice ? View.VISIBLE : View.GONE);
+        deviceName.setHint(st.optString("device_name"));
+        if (!deviceName.hasFocus()) deviceName.setText(deviceModel);
         subUA.setHint("User-Agent: " + st.optString("sub_default_ua"));
         if (!subUA.hasFocus()) subUA.setText(st.optString("sub_user_agent"));
         if (!dnsRemote.hasFocus()) dnsRemote.setText(st.optString("remote_dns"));

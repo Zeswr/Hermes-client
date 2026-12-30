@@ -14,7 +14,7 @@ Paste a subscription link, pick a server, connect.
 - **Servers** — add your own, edit, chain several servers, "Auto" picks the fastest, ping test, country flags, drag to reorder.
 - **Routing** — profiles with rules by domain, IP, port, program, folder and protocol; geosite/geoip lists and your own lists; import and export of profiles.
 - **Rules for whole folders** (Windows) — one rule like `C:\Games\` covers every program in that folder and its subfolders: no need to list each `.exe`.
-- **Windows** — all traffic through TUN with a kill switch (nothing leaks if the connection drops), or a proxy-only mode with a local SOCKS5 link; tray, start with Windows, the server's time zone, a backup of all settings. Portable: everything lives in the `data` folder next to `hermes.exe`.
+- **Windows** — all traffic through TUN with a kill switch (nothing leaks if the connection drops), or a proxy-only mode with a local SOCKS5 link; tray, start with Windows, the server's time zone and country, a backup of all settings. Portable: everything lives in the `data` folder next to `hermes.exe`.
 - **Android** — VPN for all apps or only the chosen ones, always-on VPN.
 - **Android TV** — remote-friendly interface; subscriptions are added from a phone or PC: scan the QR code and paste the link on the page that opens.
 - **Updates** — Hermes checks GitHub for a new version. Windows installs it in one click; the phone downloads it in the browser; the TV downloads it into the Download folder for a file manager to install.
@@ -97,3 +97,5 @@ Bundled and linked components keep their own licenses:
 - [sing-box](https://github.com/SagerNet/sing-box) — GPL-3.0
 - [Xray-core](https://github.com/XTLS/Xray-core) — MPL-2.0
 - [country-flag-icons](https://github.com/catamphetamine/country-flag-icons) — MIT
+
+Tor is a trademark of [The Tor Project](https://torproject.org); all rights reserved. Hermes is not endorsed or sponsored by, or affiliated with, the Tor Project: it only marks the servers whose traffic exits through the Tor network.

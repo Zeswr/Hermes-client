@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"hermes/internal/i18n"
+	"hermes/internal/version"
 )
 
 type Kind string
@@ -587,15 +588,17 @@ func redact(line string) string {
 
 // UserAgent is sent when fetching subscriptions. Panels choose the response
 // format by it; a neutral value gets the base64 link list.
-const UserAgent = "Hermes/0.1"
+const UserAgent = "Hermes/" + version.Version
 
 // Fetched is a downloaded subscription.
 type Fetched struct {
 	Data  []byte
 	Title string // from the Profile-Title header (Marzban, 3x-ui…); may be empty
-	// Info is the traffic and expiry from the Subscription-Userinfo header;
-	// nil when the panel doesn't send it.
+	// Info is the traffic and expiry from the Subscription-Userinfo header,
+	// the service's message and support link; nil when the panel sends none.
 	Info *UserInfo
+	// NewURL: the address the panel moved to (New-Url), checked; else "".
+	NewURL string
 }
 
 // UserInfo: bytes used and allowed, and when the subscription ends.
@@ -605,6 +608,12 @@ type UserInfo struct {
 	Download int64 `json:"download"`
 	Total    int64 `json:"total"`
 	Expire   int64 `json:"expire"` // Unix seconds
+	// what the service tells its users (news.go)
+	Message string `json:"message,omitempty"`
+	Support string `json:"support,omitempty"` // https link
+	// Links: the message's https links, as written in it; one that isn't in
+	// the text (Announce-Url) comes first.
+	Links []string `json:"links,omitempty"`
 }
 
 // parseUserInfo reads "upload=1; download=2; total=3; expire=4".
@@ -661,6 +670,9 @@ func FetchWith(ctx context.Context, url string, o FetchOptions) (*Fetched, error
 	req.Header.Set("User-Agent", cmpOr(strings.TrimSpace(o.UserAgent), UserAgent))
 	if o.DeviceID != "" {
 		req.Header.Set("X-Hwid", o.DeviceID)
+		if o.DeviceModel != "" {
+			req.Header.Set("X-Device-Model", o.DeviceModel)
+		}
 	}
 	client := httpsOnly
 	if o.Dial != nil {
@@ -670,18 +682,24 @@ func FetchWith(ctx context.Context, url string, o FetchOptions) (*Fetched, error
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		var ue *neturl.Error
+		if errors.As(err, &ue) { // its text has the whole link, a key
+			err = ue.Err
+		}
 		return nil, i18n.E("could not download the subscription: %w", "не удалось скачать подписку: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, i18n.E("the subscription server replied %s", "сервер подписки ответил %s", resp.Status)
+		return nil, addNews(nil, resp.Header).Explain(
+			i18n.E("the subscription server replied %s", "сервер подписки ответил %s", resp.Status))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
 		return nil, err
 	}
 	return &Fetched{Data: data, Title: subscriptionTitle(resp.Header, url),
-		Info: parseUserInfo(resp.Header.Get("Subscription-Userinfo"))}, nil
+		Info:   addNews(parseUserInfo(resp.Header.Get("Subscription-Userinfo")), resp.Header),
+		NewURL: newURL(resp.Header.Get("New-Url"), url)}, nil
 }
 
 // subscriptionTitle looks where clients like Hiddify look: the Profile-Title

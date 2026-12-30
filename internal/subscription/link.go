@@ -87,8 +87,15 @@ func splitLink(s string) (*rawLink, error) {
 		return nil, err
 	}
 	l.query = q
+	// the path goes, but not a "/" of a key or password before the "@"
 	if i := strings.IndexByte(rest, '/'); i >= 0 {
-		rest = rest[:i]
+		at := 0
+		if !strings.Contains(rest[:i], "@") {
+			at = strings.LastIndexByte(rest, '@') + 1
+		}
+		if i = strings.IndexByte(rest[at:], '/'); i >= 0 {
+			rest = rest[:at+i]
+		}
 	}
 
 	if i := strings.LastIndexByte(rest, '@'); i >= 0 {
@@ -216,6 +223,9 @@ func parseHysteria2(l *rawLink) (*Outbound, []string, error) {
 			b, err := parsePort(hi)
 			if err != nil {
 				return nil, nil, err
+			}
+			if a > b {
+				return nil, nil, i18n.E("invalid port %q", "неверный порт %q", part)
 			}
 			if o.ServerPort == 0 {
 				o.ServerPort = a
@@ -354,6 +364,8 @@ func parseVLESS(l *rawLink) (*Outbound, []string, error) {
 	switch {
 	case enc != "":
 		err = i18n.E("vless: encryption=%s is not supported by sing-box", "vless: encryption=%s не поддерживается sing-box", truncate(enc))
+	case l.xrayOnly() != "":
+		err = i18n.E("vless: %s is not supported by sing-box", "vless: %s не поддерживается sing-box", l.xrayOnly())
 	case l.get("pcs", "pinnedPeerCertSha256") != "":
 		// a certificate trusted by its SHA-256: sing-box pins only keys
 		err = errors.New(i18n.T("vless: pcs (certificate pin) is not supported by sing-box", "vless: pcs (закреплённый сертификат) не поддерживается sing-box"))
@@ -370,8 +382,8 @@ func parseVLESS(l *rawLink) (*Outbound, []string, error) {
 		only := true
 		return &Outbound{Type: "vless", Tag: l.tag(), Server: l.host, ServerPort: port, UUID: l.user,
 			Xray: x, XrayOnly: &only}, xWarns, nil
-	default:
-		return nil, nil, err
+	default: // Xray can more: what stops it is the reason
+		return nil, nil, xErr
 	}
 }
 
@@ -404,11 +416,11 @@ func singboxVLESS(l *rawLink, port int) (*Outbound, []string, error) {
 // v2rayTLS is the TLS of V2Ray-style links (vless, trojan, vmess): sec is
 // "", "none", "tls" or "reality".
 func v2rayTLS(l *rawLink, proto, sec string) (*TLS, []string, error) {
-	var warns []string
-	fp := l.get("fp")
-	if fp != "" && !fingerprints[fp] {
-		warns = append(warns, i18n.F("unknown fingerprint fp=%s, using chrome", "отпечаток fp=%s неизвестен, использован chrome", fp))
-		fp = "chrome"
+	fp, warns := fingerprint(l)
+	for _, k := range []string{"ech", "pqv", "fm"} { // VLESS with one goes through Xray
+		if l.get(k) != "" {
+			warns = append(warns, i18n.F("%s is used only with VLESS", "%s используется только с VLESS", k))
+		}
 	}
 	var alpn []string
 	if a := l.get("alpn"); a != "" {
@@ -418,19 +430,22 @@ func v2rayTLS(l *rawLink, proto, sec string) (*TLS, []string, error) {
 	case "", "none":
 		return nil, warns, nil
 	case "tls":
-		t := &TLS{Enabled: true, ServerName: l.get("sni", "peer"), Insecure: isTrue(l.get("allowInsecure", "insecure")), ALPN: alpn}
+		t := &TLS{Enabled: true, ServerName: l.tlsName(), Insecure: isTrue(l.get("allowInsecure", "insecure")), ALPN: alpn}
 		if fp != "" {
 			t.UTLS = &UTLS{Enabled: true, Fingerprint: fp}
 		}
 		return t, warns, nil
 	case "reality":
-		pbk := l.get("pbk")
-		if pbk == "" {
+		if l.get("pbk") == "" {
 			return nil, nil, i18n.E("%s: reality without pbk (public key)", "%s: reality без pbk (публичного ключа)", proto)
 		}
 		sni := l.get("sni", "peer")
 		if sni == "" {
 			return nil, nil, i18n.E("%s: reality without sni", "%s: reality без sni", proto)
+		}
+		pbk, sid, err := realityKeys(l)
+		if err != nil {
+			return nil, nil, err
 		}
 		if fp == "" {
 			fp = "chrome" // sing-box requires uTLS for reality
@@ -440,7 +455,7 @@ func v2rayTLS(l *rawLink, proto, sec string) (*TLS, []string, error) {
 		}
 		return &TLS{Enabled: true, ServerName: sni, ALPN: alpn,
 			UTLS:    &UTLS{Enabled: true, Fingerprint: fp},
-			Reality: &Reality{Enabled: true, PublicKey: pbk, ShortID: l.get("sid")}}, warns, nil
+			Reality: &Reality{Enabled: true, PublicKey: pbk, ShortID: sid}}, warns, nil
 	default:
 		return nil, nil, i18n.E("%s: security=%s is not supported", "%s: security=%s не поддерживается", proto, sec)
 	}
@@ -449,6 +464,9 @@ func v2rayTLS(l *rawLink, proto, sec string) (*TLS, []string, error) {
 // v2rayTransport is the transport of V2Ray-style links (type=…).
 func v2rayTransport(l *rawLink, proto string) (*Transport, error) {
 	host, path := l.get("host"), l.get("path")
+	if err := checkPath(proto, path); err != nil {
+		return nil, err
+	}
 	switch typ := l.get("type"); typ {
 	case "", "tcp", "raw":
 		if ht := l.get("headerType"); ht != "" && ht != "none" {

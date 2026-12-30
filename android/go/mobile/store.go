@@ -40,6 +40,8 @@ type sub struct {
 	Info    *subscription.UserInfo `json:"info,omitempty"`
 	// Ordered: the user moved its servers; a refresh keeps their order
 	Ordered bool `json:"ordered,omitempty"`
+	// DeviceID: its own x-hwid (subscription.OwnDeviceID); "": the common one
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 type state struct {
@@ -60,8 +62,12 @@ type state struct {
 	// SubSettings: auto-update, how subscriptions are downloaded
 	SubSettings subscription.Settings `json:"sub_settings,omitzero"`
 	// DeviceID: this installation's x-hwid (subscription.NewDeviceID),
-	// made before the first download; never in a backup
+	// made on the first start; a backup returns it on Android only
 	DeviceID string `json:"device_id,omitempty"`
+	// DeviceSecret makes the subscriptions' own IDs; never sent
+	DeviceSecret string `json:"device_secret,omitempty"`
+	// Moved: new hosts of subscriptions, until the user is told (TakeNotice)
+	Moved []string `json:"moved,omitempty"`
 	// CustomLists: the user's own lists, list:name in rules
 	CustomLists []config.CustomList `json:"custom_lists,omitempty"`
 	// GroupOrder: the groups' IDs in the order the user put them
@@ -189,6 +195,37 @@ func (st *state) build(settings config.Settings) (*built, error) {
 	if s == nil {
 		return nil, errors.New(i18n.T("add a subscription or a server", "добавьте подписку или сервер"))
 	}
+	b, nodes, groups, err := st.configNodes()
+	if err != nil {
+		return nil, err
+	}
+	b.selected = nodeKey(s.ID, tag)
+	b.missing = st.routingSettings(&settings)
+	b.rules = st.ruleServers()
+	settings.Selected = b.tags[b.selected]
+	settings.ServerOutbound = func(r config.ServerRef) string { return b.tags[nodeKey(r.Sub, r.Tag)] }
+	nodes, xr, err := config.SplitXray(nodes, "", config.RandomSecret(24), st.VLESSCore == "xray", freePort)
+	if err != nil {
+		return nil, err
+	}
+	settings.Xray, b.xray = xr, xr
+	settings.AutoGroups = groups
+	settings.RemoteDNS, settings.DirectDNS = st.RemoteDNS, st.DirectDNS
+	cfg, err := config.Build(settings, nodes)
+	if err != nil {
+		return nil, err
+	}
+	out, err := withLogFile(cfg)
+	if err != nil {
+		return nil, err
+	}
+	b.cfg = []byte(out)
+	return b, nil
+}
+
+// configNodes are all servers under their tags in the config, the chains'
+// after the others; b gets their keys, tags and outbounds.
+func (st *state) configNodes() (b *built, nodes []subscription.Node, groups []config.AutoGroup, err error) {
 	count := map[string]int{}
 	for _, x := range st.Subs {
 		for _, n := range x.Nodes {
@@ -202,9 +239,8 @@ func (st *state) build(settings config.Settings) (*built, error) {
 	for _, x := range st.Subs {
 		used[autoTag(x.ID)] = true
 	}
-	b := &built{tags: map[string]string{}, outbounds: map[string][]byte{}}
-	var nodes []subscription.Node
-	groups := []config.AutoGroup{}
+	b = &built{tags: map[string]string{}, outbounds: map[string][]byte{}}
+	groups = []config.AutoGroup{}
 	for _, x := range st.Subs {
 		var members []string
 		for _, n := range x.Nodes {
@@ -219,7 +255,7 @@ func (st *state) build(settings config.Settings) (*built, error) {
 			used[t] = true
 			nn, err := subscription.WithTag(n, t)
 			if err != nil {
-				return nil, err
+				return nil, nil, nil, err
 			}
 			nodes = append(nodes, nn)
 			k := nodeKey(x.ID, n.Tag)
@@ -259,39 +295,20 @@ func (st *state) build(settings config.Settings) (*built, error) {
 				nn.Outbound, err = withDetour(nn.Outbound, prev)
 			}
 			if err != nil {
-				return nil, err
+				return nil, nil, nil, err
 			}
 			nodes = append(nodes, nn)
 			prev = t
-			if last {
+			if !last {
+				b.order = append(b.order, "") // keeps the ping users in step with the config
+			} else {
 				k := nodeKey(chainsID, c.name)
 				b.tags[k], b.outbounds[k] = t, st.fingerprint(chainsID, subscription.Node{Tag: c.name})
 				b.order = append(b.order, k)
 			}
 		}
 	}
-	b.selected = nodeKey(s.ID, tag)
-	b.missing = st.routingSettings(&settings)
-	b.rules = st.ruleServers()
-	settings.Selected = b.tags[b.selected]
-	settings.ServerOutbound = func(r config.ServerRef) string { return b.tags[nodeKey(r.Sub, r.Tag)] }
-	nodes, xr, err := config.SplitXray(nodes, "", config.RandomSecret(24), st.VLESSCore == "xray", freePort)
-	if err != nil {
-		return nil, err
-	}
-	settings.Xray, b.xray = xr, xr
-	settings.AutoGroups = groups
-	settings.RemoteDNS, settings.DirectDNS = st.RemoteDNS, st.DirectDNS
-	cfg, err := config.Build(settings, nodes)
-	if err != nil {
-		return nil, err
-	}
-	out, err := withLogFile(cfg)
-	if err != nil {
-		return nil, err
-	}
-	b.cfg = []byte(out)
-	return b, nil
+	return b, nodes, groups, nil
 }
 
 // settings for the TV: TUN through VpnService, no routing, a ping inbound;
@@ -328,12 +345,13 @@ func addSubscription(input, fileName string, refresh bool) error {
 		return errors.New(i18n.T("empty link", "пустая ссылка"))
 	}
 	var fetched *subscription.Fetched
-	link := ""
+	link, own := "", ""
 	data := []byte(input)
 	if isURL(input) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		f, err := fetch(ctx, input)
+		mu.Lock()
+		own = st.ownDevice(input)
+		mu.Unlock()
+		f, err := fetch(context.Background(), input, own)
 		if err != nil {
 			return err
 		}
@@ -341,6 +359,9 @@ func addSubscription(input, fileName string, refresh bool) error {
 	}
 	r, err := subscription.Parse(data)
 	if err != nil {
+		if fetched != nil {
+			err = fetched.Info.Explain(err)
+		}
 		return err
 	}
 	if r.Kind == subscription.KindFullConfig {
@@ -384,17 +405,20 @@ func addSubscription(input, fileName string, refresh bool) error {
 		}
 		m.Updated = time.Now()
 	} else {
-		s := (*sub)(nil)
-		for i := range st.Subs {
-			if st.Subs[i].URL == link {
-				s = &st.Subs[i]
-			}
+		s := st.byLink(link)
+		if s == nil && fetched.NewURL != "" { // the old link of one that moved
+			s = st.byLink(fetched.NewURL)
 		}
 		if s == nil {
-			st.Subs = append(st.Subs, sub{ID: config.RandomSecret(8), URL: link})
+			st.Subs = append(st.Subs, sub{ID: config.RandomSecret(8), URL: link, DeviceID: own})
 			s = &st.Subs[len(st.Subs)-1]
 		}
-		s.Name = or(fetched.Title, s.Name, hostName(link))
+		s.Name = or(fetched.Title, s.Name, hostName(or(fetched.NewURL, link)))
+		// the new link, unless another subscription has it already
+		if to := fetched.NewURL; to != "" && st.byLink(to) == nil {
+			s.URL = to
+			st.Moved = subscription.AddMoved(st.Moved, to)
+		}
 		if s.Ordered {
 			r.Nodes = subscription.KeepOrder(s.Nodes, r.Nodes)
 		}
@@ -413,20 +437,87 @@ func addSubscription(input, fileName string, refresh bool) error {
 	return nil
 }
 
-// fetch downloads a subscription as the settings say: with their
-// User-Agent, and past the VPN (protected sockets) when asked.
-func fetch(ctx context.Context, link string) (*subscription.Fetched, error) {
+// byLink finds a subscription by its link.
+func (st *state) byLink(link string) *sub {
+	for i := range st.Subs {
+		if st.Subs[i].URL != "" && subscription.SameLink(st.Subs[i].URL, link) {
+			return &st.Subs[i]
+		}
+	}
+	return nil
+}
+
+// TakeNotice returns what the user should be told once, or "".
+func TakeNotice() string {
 	mu.Lock()
-	set := st.SubSettings
+	defer mu.Unlock()
+	text := subscription.MovedNotice(st.Moved)
+	if text != "" {
+		st.Moved = nil
+		_ = st.save()
+	}
+	return text
+}
+
+// deviceID is this installation's x-hwid, made when there is none; "" if it
+// can't be kept: it would be a new device each time.
+func (st *state) deviceID() string {
 	if st.DeviceID == "" {
 		st.DeviceID = subscription.NewDeviceID()
 		if err := st.save(); err != nil {
-			st.DeviceID = "" // an ID that isn't kept would be a new device each time
+			st.DeviceID = ""
 		}
 	}
-	id := st.DeviceID
+	return st.DeviceID
+}
+
+// deviceSecret is made when first needed, like deviceID.
+func (st *state) deviceSecret() string {
+	if st.DeviceSecret == "" {
+		st.DeviceSecret = subscription.NewDeviceID()
+		if err := st.save(); err != nil {
+			st.DeviceSecret = ""
+		}
+	}
+	return st.DeviceSecret
+}
+
+// ownDevice is the own ID of the subscription with a link, there already or
+// about to be added; "" if it goes by the common one.
+func (st *state) ownDevice(link string) string {
+	if s := st.byLink(link); s != nil {
+		return s.DeviceID
+	}
+	if !st.SubSettings.OwnDevice {
+		return ""
+	}
+	secret := st.deviceSecret()
+	if secret == "" {
+		return ""
+	}
+	return subscription.OwnDeviceID(secret, link)
+}
+
+// SetOwnDevice: subscriptions added from now on get an ID of their own, or
+// not; the ones there keep what they have.
+func SetOwnDevice(on bool) error {
+	mu.Lock()
+	st.SubSettings.OwnDevice = on
+	err := st.save()
 	mu.Unlock()
-	o := subscription.FetchOptions{UserAgent: set.Agent(), DeviceID: id}
+	notify()
+	return err
+}
+
+// fetch downloads a subscription as the settings say: with their
+// User-Agent, and past the VPN (protected sockets) when asked. It follows
+// the panel to a new address (Fetched.NewURL). own is its own device ID.
+func fetch(ctx context.Context, link, own string) (*subscription.Fetched, error) {
+	mu.Lock()
+	set := st.SubSettings
+	id, model := set.Device(st.deviceID(), own)
+	mu.Unlock()
+	o := subscription.FetchOptions{UserAgent: set.Agent(), DeviceID: id, DeviceModel: model}
 	if h, err := plat.getHost(); set.Direct && err == nil {
 		d := &net.Dialer{Timeout: 15 * time.Second, Control: func(_, _ string, c syscall.RawConn) error {
 			var perr error
@@ -437,7 +528,9 @@ func fetch(ctx context.Context, link string) (*subscription.Fetched, error) {
 		}}
 		o.Dial = d.DialContext
 	}
-	return subscription.FetchWith(ctx, link, o)
+	return subscription.FetchMoved(ctx, link, o, func(r *subscription.Result) bool {
+		return r.Kind != subscription.KindFullConfig // not supported here
+	})
 }
 
 // SetSubSettings changes how subscriptions are kept up to date.
@@ -454,11 +547,36 @@ func SetSubSettings(autoUpdate bool, minutes int, direct bool, userAgent string)
 		set.AutoUpdate = new(bool)
 	}
 	mu.Lock()
+	set.HideDevice, set.DeviceModel, set.OwnDevice = st.SubSettings.HideDevice, st.SubSettings.DeviceModel, st.SubSettings.OwnDevice
 	st.SubSettings = set
 	err := st.save()
 	mu.Unlock()
 	notify()
 	return err
+}
+
+// SetDevice sets what panels are told about this device: whether its ID and
+// name are sent, and the name ("": the made-up one).
+func SetDevice(send bool, model string) error {
+	model, err := subscription.CheckDeviceModel(model)
+	if err != nil {
+		return err
+	}
+	mu.Lock()
+	st.SubSettings.HideDevice, st.SubSettings.DeviceModel = !send, model
+	err = st.save()
+	mu.Unlock()
+	notify()
+	return err
+}
+
+// NewDeviceName gives the device another made-up name, "Amber Fox"
+// (two words) or "river-54".
+func NewDeviceName(twoWords bool) error {
+	mu.Lock()
+	send, old := !st.SubSettings.HideDevice, st.SubSettings.DeviceModel
+	mu.Unlock()
+	return SetDevice(send, subscription.NewDeviceName(twoWords, old))
 }
 
 // Reconnect restarts the running core (to apply a changed server).
@@ -530,6 +648,10 @@ func Select(subID, tag string) error {
 		mu.Unlock()
 		return errors.New(i18n.T("no such server", "такого сервера нет"))
 	}
+	if why := st.refused(subID, tag); why != "" {
+		mu.Unlock()
+		return &config.RefusedError{Tag: tag, Reason: why}
+	}
 	st.SelSub, st.SelNode = subID, tag
 	err := st.save()
 	mu.Unlock()
@@ -538,6 +660,27 @@ func Select(subID, tag string) error {
 	}
 	applyChange()
 	return nil
+}
+
+// refused is why the core refuses a server, or one of a chain; "" if it
+// doesn't.
+func (st *state) refused(subID, tag string) string {
+	if subID == chainsID {
+		for _, h := range st.chainHops(tag) {
+			if why := st.refused(h.Sub, h.Tag); why != "" {
+				return why
+			}
+		}
+		return ""
+	}
+	if s := st.sub(subID); s != nil {
+		for _, n := range s.Nodes {
+			if n.Tag == tag {
+				return refusals.Reason(nodeKey(subID, tag), n.Outbound)
+			}
+		}
+	}
+	return ""
 }
 
 // applyChange follows a change: a running core switches its selector if it
@@ -584,7 +727,8 @@ func applyChange() {
 		mu.Lock()
 		xerr := syncXrayLocked(run, key)
 		mu.Unlock()
-		if xerr != nil {
+		// refused by Xray only now: picked all the same, nothing goes out
+		if refused := (*config.RefusedError)(nil); xerr != nil && !errors.As(xerr, &refused) {
 			_ = reload()
 			return
 		}
@@ -611,9 +755,31 @@ func testAuto(group string) {
 
 // ---- ping ----
 
-// Ping measures all servers of the running core (delay and exit country).
+// Ping measures all servers (delay and exit country). It may return an error
+// after that: some servers couldn't be tested.
 func Ping() error {
 	mu.Lock()
+	var p pending
+	var left error
+	if server != nil && run != nil {
+		var err error
+		if p, err = pendingLocked(); err != nil {
+			p, left = pending{}, newNotTested(err)
+		}
+		if len(p.fresh) > 0 && p.needsReload() {
+			p = pending{}
+			if s, tag := st.selection(); s == nil || nodeKey(s.ID, tag) != runSel { // ping must not move the user to another server
+				left = errors.New(i18n.T("new servers weren't tested: the server in use is gone from its subscription. Pick another one and ping again",
+					"новые серверы не проверены: сервера, через который вы подключены, больше нет в подписке. Выберите другой и повторите пинг"))
+			} else {
+				mu.Unlock()
+				if err := reload(); err != nil {
+					return err
+				}
+				mu.Lock()
+			}
+		}
+	}
 	if server == nil || run == nil {
 		mu.Unlock()
 		return errors.New(i18n.T("ping goes through the VPN: connect first", "пинг измеряется через VPN — сначала подключитесь"))
@@ -623,30 +789,59 @@ func Ping() error {
 		order[i] = run.tags[k]
 	}
 	keys := append([]string{}, run.order...)
+	slow := ping.Slow(st.Countries, keys, order)
 	s := settings
 	// Xray up for the test when the picked server doesn't keep it running:
 	// its servers would show no reply. Down again after, unless needed.
 	b, upForPing := run, false
 	if b.xray != nil && xrayInstance == nil {
-		upForPing = runXray(b.xray) == nil
+		upForPing = runXray(b) == nil
 	}
 	mu.Unlock()
-	res := ping.ViaInbound(s, order)
+	type apart struct {
+		res map[string]ping.Result
+		err error
+	}
+	fresh := make(chan apart, 1)
+	go func() {
+		if len(p.fresh) == 0 {
+			fresh <- apart{}
+			return
+		}
+		r, err := pingApart(p)
+		fresh <- apart{r, err}
+	}()
+	res := ping.ViaInbound(s, order, slow)
+	news := <-fresh
+	if news.err != nil {
+		left = newNotTested(news.err)
+	}
 	mu.Lock()
 	if upForPing && run == b {
 		_ = syncXrayLocked(b, runSel)
 	}
 	for i, k := range keys {
+		if k == "" { // a middle server of a chain, not in the list
+			continue
+		}
 		r := res[order[i]]
 		delays[k] = r.Delay
-		if r.Country != "" {
-			st.Countries[k] = r.Country
+		r.Remember(st.Countries, k)
+		for now, old := range p.renamed {
+			if old == k {
+				delays[now] = r.Delay
+				r.Remember(st.Countries, now)
+			}
 		}
+	}
+	for k, r := range news.res {
+		delays[k] = r.Delay
+		r.Remember(st.Countries, k)
 	}
 	_ = st.save()
 	mu.Unlock()
 	notify()
-	return nil
+	return left
 }
 
 // ---- status for the screen ----
@@ -656,6 +851,8 @@ type nodeView struct {
 	Type    string `json:"type"`
 	Delay   int    `json:"delay"` // ms; 0 unknown, -1 failed
 	Country string `json:"country,omitempty"`
+	// Refused: why the core refuses this server ("" if it doesn't)
+	Refused string `json:"refused,omitempty"`
 	// Hops: a chain's servers in order, for flags and editing
 	Hops []hopView `json:"hops,omitempty"`
 }
@@ -676,7 +873,9 @@ type subView struct {
 	Info    *subscription.UserInfo `json:"info,omitempty"`
 	CanAuto bool                   `json:"can_auto"`
 	Chains  bool                   `json:"chains"`
-	Nodes   []nodeView             `json:"nodes"`
+	// Device: the name its panel shows, when it has an ID of its own
+	Device string     `json:"device,omitempty"`
+	Nodes  []nodeView `json:"nodes"`
 }
 
 type statusView struct {
@@ -703,6 +902,10 @@ type statusView struct {
 	SubDirect     bool   `json:"sub_direct"`
 	SubUserAgent  string `json:"sub_user_agent"`
 	SubDefaultUA  string `json:"sub_default_ua"`
+	SendDevice    bool   `json:"send_device"`  // x-hwid and x-device-model
+	DeviceModel   string `json:"device_model"` // "" = DeviceName
+	DeviceName    string `json:"device_name"`  // the made-up one
+	OwnDevice     bool   `json:"own_device"`   // new subscriptions get their own
 	// DNS servers the user set; "" = the defaults
 	RemoteDNS string `json:"remote_dns"`
 	DirectDNS string `json:"direct_dns"`
@@ -717,6 +920,8 @@ func Status() string {
 		SubAutoUpdate: st.SubSettings.Auto(), SubMinutes: int(st.SubSettings.Interval() / time.Minute),
 		SubDirect:    st.SubSettings.Direct,
 		SubUserAgent: st.SubSettings.UserAgent, SubDefaultUA: subscription.UserAgent,
+		SendDevice: !st.SubSettings.HideDevice, DeviceModel: st.SubSettings.DeviceModel,
+		DeviceName: subscription.DeviceName(st.deviceID()), OwnDevice: st.SubSettings.OwnDevice,
 		RemoteDNS: st.RemoteDNS, DirectDNS: st.DirectDNS}
 	s, tag := st.selection()
 	if s != nil {
@@ -737,9 +942,12 @@ func Status() string {
 	for _, x := range all {
 		sv := subView{ID: x.ID, Name: x.Name, Manual: x.ID == manualID, HasURL: x.URL != "", URL: x.URL,
 			Updated: x.Updated, Info: x.Info, CanAuto: x.has(autoNode), Chains: x.ID == chainsID, Nodes: []nodeView{}}
+		if x.DeviceID != "" {
+			_, sv.Device = st.SubSettings.Device("", x.DeviceID)
+		}
 		for _, n := range x.Nodes {
 			k := nodeKey(x.ID, n.Tag)
-			nv := nodeView{Tag: n.Tag, Type: subscription.Label(n), Delay: delays[k], Country: st.Countries[k]}
+			nv := nodeView{Tag: n.Tag, Type: subscription.Label(n), Delay: delays[k], Country: st.Countries[k], Refused: st.refused(x.ID, n.Tag)}
 			if x.ID == chainsID {
 				nv.Type = st.chainLabel(n.Tag)
 				for _, h := range st.chainHops(n.Tag) {
@@ -850,7 +1058,7 @@ func DeleteNode(subID, tag string) error {
 }
 
 // EditNode puts the server of an edited link in place of one of the manual
-// group; a new name carries the selection and chains with it. It returns
+// group; a new name carries the selection, chains and rules with it. It returns
 // the server's name.
 func EditNode(subID, tag, link string) (string, error) {
 	mu.Lock()
@@ -873,6 +1081,7 @@ func EditNode(subID, tag, link string) (string, error) {
 		if st.SelSub == subID && st.SelNode == tag {
 			st.SelNode = n.Tag
 		}
+		config.RenameServer(st.Profiles, config.ServerRef{Sub: subID, Tag: tag}, config.ServerRef{Sub: subID, Tag: n.Tag})
 		before := st.chainViews() // chains are named after their servers
 		for ci := range st.Chains {
 			c := &st.Chains[ci]
@@ -883,13 +1092,13 @@ func EditNode(subID, tag, link string) (string, error) {
 				}
 			}
 		}
-		if st.SelSub == chainsID {
-			after := st.chainViews()
-			for i, v := range before {
-				if v.name == st.SelNode {
-					st.SelNode = after[i].name
-					break
-				}
+		after, picked := st.chainViews(), st.SelNode
+		for i, v := range before {
+			if st.SelSub == chainsID && v.name == picked {
+				st.SelNode = after[i].name
+			}
+			if v.name != after[i].name { // rules follow
+				config.RenameServer(st.Profiles, config.ServerRef{Sub: chainsID, Tag: v.name}, config.ServerRef{Sub: chainsID, Tag: after[i].name})
 			}
 		}
 	}

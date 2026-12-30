@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"hermes/internal/i18n"
@@ -150,6 +151,9 @@ func Label(n Node) string {
 // Encryption key, already checked ("" for none).
 func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (json.RawMessage, []string, error) {
 	// flat: Xray 26.12.22 refuses the nested "vnext"
+	if len(uuid) > 30 && !isUUID(uuid) { // Xray makes a UUID of a shorter text
+		return nil, nil, i18n.E("vless: invalid uuid %q", "vless: неверный uuid %q", truncate(uuid))
+	}
 	settings := map[string]any{"address": server, "port": port, "id": uuid, "encryption": "none"}
 	if enc != "" {
 		settings["encryption"] = enc
@@ -162,9 +166,13 @@ func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (jso
 		return nil, nil, i18n.E("vless: flow %q is not supported", "vless: flow %q не поддерживается", flow)
 	}
 
-	var warns []string
 	stream := map[string]any{}
-	fp := cmpOr(l.get("fp"), "chrome")
+	fp, warns := fingerprint(l)
+	switch raw := strings.ToLower(l.get("fp")); {
+	case raw == "randomizednoalpn", raw == "unsafe" && l.get("security") == "tls": // Xray's own
+		fp, warns = raw, nil
+	}
+	fp = cmpOr(fp, "chrome")
 	var alpn []string
 	if a := l.get("alpn"); a != "" {
 		alpn = strings.Split(a, ",")
@@ -173,7 +181,7 @@ func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (jso
 	case "", "none":
 		stream["security"] = "none"
 	case "tls":
-		tls := map[string]any{"serverName": cmpOr(l.get("sni", "peer"), server), "fingerprint": fp}
+		tls := map[string]any{"serverName": cmpOr(l.tlsName(), server), "fingerprint": fp}
 		if len(alpn) > 0 {
 			tls["alpn"] = alpn
 		}
@@ -194,17 +202,45 @@ func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (jso
 			warns = append(warns, i18n.T("Xray no longer skips the certificate check (allowInsecure): a self-signed server needs pcs (its certificate's SHA-256) in the link",
 				"Xray больше не отключает проверку сертификата (allowInsecure): самоподписанному серверу нужен pcs (SHA-256 сертификата) в ссылке"))
 		}
+		ech, err := echConfig(l)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ech != "" {
+			tls["echConfigList"] = ech
+		}
 		stream["security"], stream["tlsSettings"] = "tls", tls
 	case "reality":
-		pbk := l.get("pbk")
-		if pbk == "" {
+		if l.get("pbk") == "" {
 			return nil, nil, errors.New(i18n.T("vless: reality without pbk (public key)", "vless: reality без pbk (публичного ключа)"))
 		}
 		if l.get("sni", "peer") == "" {
 			return nil, nil, errors.New(i18n.T("vless: reality without sni", "vless: reality без sni"))
 		}
-		stream["security"], stream["realitySettings"] = "reality", map[string]any{"serverName": l.get("sni", "peer"),
-			"fingerprint": fp, "publicKey": pbk, "shortId": l.get("sid"), "spiderX": l.get("spx")}
+		switch typ := l.get("type"); typ {
+		case "ws", "httpupgrade":
+			return nil, nil, i18n.E("vless: reality doesn't work with transport %s", "vless: reality не работает с транспортом %s", typ)
+		}
+		pbk, sid, err := realityKeys(l)
+		if err != nil {
+			return nil, nil, err
+		}
+		spx := l.get("spx")
+		if spx != "" && spx[0] != '/' {
+			spx = "/" + spx
+		}
+		if _, err := url.Parse(spx); err != nil {
+			spx = "" // Xray panics on it
+		}
+		reality := map[string]any{"serverName": l.get("sni", "peer"),
+			"fingerprint": fp, "publicKey": pbk, "shortId": sid, "spiderX": spx}
+		if pqv := strings.TrimRight(l.get("pqv"), "="); pqv != "" { // the server's ML-DSA-65 key
+			if b, err := base64.RawURLEncoding.DecodeString(pqv); err != nil || len(b) != 1952 {
+				return nil, nil, i18n.E("reality: invalid pqv (ML-DSA-65 key) %q", "reality: неверный pqv (ключ ML-DSA-65) %q", truncate(pqv))
+			}
+			reality["mldsa65Verify"] = pqv
+		}
+		stream["security"], stream["realitySettings"] = "reality", reality
 	default:
 		return nil, nil, i18n.E("vless: security=%s is not supported", "vless: security=%s не поддерживается", l.get("security"))
 	}
@@ -242,7 +278,13 @@ func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (jso
 		}
 		stream["network"], stream["httpupgradeSettings"] = "httpupgrade", h
 	case "xhttp", "splithttp":
-		x := map[string]any{"path": cmpOr(path, "/"), "mode": cmpOr(l.get("mode"), "auto")}
+		mode := cmpOr(l.get("mode"), "auto")
+		switch mode {
+		case "auto", "packet-up", "stream-up", "stream-one":
+		default:
+			return nil, nil, i18n.E("vless: unknown XHTTP mode %q", "vless: неизвестный режим XHTTP %q", mode)
+		}
+		x := map[string]any{"path": cmpOr(path, "/"), "mode": mode}
 		if host != "" {
 			x["host"] = host
 		}
@@ -254,11 +296,36 @@ func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (jso
 			if cut := xraySafe(extra); len(cut) > 0 {
 				warns = append(warns, i18n.F("removed from extra (local files): %s", "из extra удалено (локальные файлы): %s", strings.Join(cut, ", ")))
 			}
+			// refused by Xray at start: Host among the headers (it is
+			// "host"), allowInsecure of the download server
+			headers, _ := extra["headers"].(map[string]any)
+			for k, v := range headers {
+				if strings.EqualFold(k, "host") {
+					delete(headers, k)
+					if h, _ := v.(string); h != "" && host == "" {
+						x["host"] = h
+					}
+				}
+			}
+			if d, _ := extra["downloadSettings"].(map[string]any); d != nil {
+				if _, on := DropInsecure(d); on {
+					warns = append(warns, i18n.T("Xray no longer skips the certificate check (allowInsecure) of the download server",
+						"Xray больше не отключает проверку сертификата (allowInsecure) у сервера загрузки"))
+				}
+			}
 			x["extra"] = extra
 		}
 		stream["network"], stream["xhttpSettings"] = "xhttp", x
 	default:
 		return nil, nil, i18n.E("vless: transport %s is not supported", "vless: транспорт %s не поддерживается", typ)
+	}
+
+	mask, err := finalMask(l.get("fm"))
+	if err != nil {
+		return nil, nil, err
+	}
+	if mask != nil {
+		stream["finalmask"] = mask
 	}
 
 	raw, err := json.Marshal(map[string]any{
@@ -270,7 +337,7 @@ func xrayVLESS(l *rawLink, server string, port int, uuid, flow, enc string) (jso
 }
 
 // checkVLESSEncryption checks a client "encryption" of VLESS Encryption:
-// mlkem768x25519plus.<native|xorpub|random>.<0rtt|1rtt>.<key>[.<key>…],
+// mlkem768x25519plus.<native|xorpub|random>.<0rtt|1rtt>[.<padding>…].<key>[.<key>…],
 // each key an X25519 (32 bytes) or ML-KEM-768 (1184 bytes) public key in
 // unpadded base64url. A broken key makes Xray 26.3.27 panic, which on
 // Android takes the whole app down.
@@ -288,10 +355,17 @@ func checkVLESSEncryption(enc string) error {
 	default:
 		return bad()
 	}
-	if !strings.HasSuffix(parts[2], "rtt") {
+	if parts[2] != "0rtt" && parts[2] != "1rtt" {
 		return bad()
 	}
-	for _, k := range parts[3:] {
+	keys := parts[3:]
+	for len(keys) > 0 && len(keys[0]) < 20 { // as Xray tells padding from keys
+		keys = keys[1:]
+	}
+	if len(keys) == 0 || !vlessPadding(parts[3:len(parts)-len(keys)]) {
+		return bad()
+	}
+	for _, k := range keys {
 		b, err := base64.RawURLEncoding.DecodeString(k)
 		if err != nil || (len(b) != 32 && len(b) != 1184) {
 			return bad()
@@ -366,7 +440,12 @@ func xrayHysteria2(o *Outbound, pcs string) (json.RawMessage, error) {
 		}
 		s := map[string]any{"password": ob.Password}
 		if ob.Type == "gecko" {
-			s["packetSize"] = fmt.Sprintf("%d-%d", ob.MinPacketSize, ob.MaxPacketSize)
+			// without a size Xray runs plain Salamander; sing-box's defaults
+			lo, hi := ob.MinPacketSize, ob.MaxPacketSize
+			if hi == 0 {
+				lo, hi = 512, 1200
+			}
+			s["packetSize"] = fmt.Sprintf("%d-%d", lo, hi)
 		}
 		udp = append(udp, map[string]any{"type": "salamander", "settings": s})
 	}

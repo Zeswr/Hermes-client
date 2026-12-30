@@ -12,14 +12,28 @@ let connsTimer = null;
 
 const capitalize = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 
-function toast(text, bad = false) {
+function toast(text, bad = false, ms = bad ? 7000 : 2500) {
+  if (!bad && Date.now() < noticeUntil) return; // "Subscription refreshed" would hide it
   const el = $("toast");
   el.textContent = capitalize(text);
   el.classList.toggle("bad", bad);
   el.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (el.hidden = true), bad ? 7000 : 2500);
+  toast.timer = setTimeout(() => (el.hidden = true), ms);
 }
+
+// What the backend wants said once (a subscription moved); nothing while
+// the window is hidden, so it is asked again when it gets the focus.
+let noticeUntil = 0;
+async function showNotice() {
+  if (!status?.notice) return;
+  const text = await api("TakeNotice");
+  if (!text) return;
+  noticeUntil = 0;
+  toast(text, false, 7000);
+  noticeUntil = Date.now() + 7000;
+}
+window.addEventListener("focus", () => showNotice());
 
 const errText = (e) => (e && (e.message || e.toString())) || t("unknownError");
 
@@ -267,6 +281,48 @@ function confirmClick(btn, action) {
   }, 3000);
 }
 
+// A message of the subscription's service; hidden, it stays so until the
+// service sends another one.
+const hiddenMessages = (() => {
+  try { return JSON.parse(localStorage.getItem("messages-hidden")) || {}; } catch { return {}; }
+})();
+function messageBox(id, text, links) {
+  const box = el("div", "sub-message");
+  const x = el("button", "icon", "×");
+  x.title = t("subs.hideMessage");
+  x.onclick = () => {
+    hiddenMessages[id] = text;
+    try { localStorage.setItem("messages-hidden", JSON.stringify(hiddenMessages)); } catch {}
+    renderNodes(status);
+  };
+  const body = el("span", "");
+  const link = (i, label) => {
+    const a = el("a", "", label);
+    a.href = "#";
+    a.title = links[i];
+    a.onclick = (ev) => (ev.preventDefault(), act(() => api("OpenMessageLink", id, i)));
+    return a;
+  };
+  // the longest first: one link may begin another
+  const order = links.map((l, i) => i).sort((a, b) => links[b].length - links[a].length);
+  for (let rest = text; rest;) {
+    let at = -1, which = -1;
+    for (const i of order) {
+      const p = rest.indexOf(links[i]);
+      if (p >= 0 && (at < 0 || p < at)) [at, which] = [p, i];
+    }
+    if (at < 0) {
+      body.append(rest);
+      break;
+    }
+    body.append(rest.slice(0, at), link(which, links[which]));
+    rest = rest.slice(at + links[which].length);
+  }
+  links.forEach((l, i) => text.includes(l) || body.append("\n", link(i, t("subs.more"))));
+  box.append(body, x);
+  return box;
+}
+
 function renderNodes(st) {
   const typing = document.activeElement;
   if (typing?.matches("input.rename") && !typing.dataset.done) return; // redrawn when done
@@ -291,6 +347,7 @@ function renderNodes(st) {
     title.append(name, el("span", "sub-meta", meta));
     const info = subInfo(sub.info);
     if (info) title.append(info);
+    if (sub.device) title.append(el("span", "sub-meta", `${t("sub.device")}: ${sub.device}`)); // has an ID of its own
     head.append(chev, title);
     if (sub.selected) head.append(el("span", "pill", t("subs.active")));
     const toggle = () => {
@@ -300,31 +357,51 @@ function renderNodes(st) {
     };
     head.onclick = toggle;
     head.onkeydown = (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), toggle());
-    if (!sub.chain) {
-      head.oncontextmenu = (ev) => {
-        const items = [];
-        if (sub.url) items.push([t("ctx.copySub"), () => act(() => Clipboard.SetText(sub.url), "toast.copiedLinks")]);
-        items.push([t("ctx.copyAll"), () => copyLinks(sub.id, "")]);
-        ctxMenu(ev, items);
-      };
-    }
+    const refresh = () => act(() => api("RefreshSubscription", sub.id), "toast.subRefreshed");
+    const support = () => act(() => api("OpenSupport", sub.id));
+    // the list may have been redrawn since the menu opened: the name as it is now
+    const rename = () => {
+      const now = [...box.children].find((b) => b.dataset.id === sub.id)?.querySelector(".sub-name");
+      if (now) startRename(now, sub);
+    };
+    const remove = () => act(() => api("DeleteSubscription", sub.id), "toast.subDeleted");
+    const removeLabel = t(sub.manual || sub.chain ? "subs.deleteAll" : "subs.delete");
+    // the same actions as in the opened subscription, and copying
+    head.oncontextmenu = (ev) => {
+      const items = [];
+      if (sub.url) items.push([t("subs.refresh"), refresh]);
+      if (sub.info?.support) items.push([t("subs.support"), support]);
+      if (sub.url) items.push([t("ctx.copySub"), () => act(() => Clipboard.SetText(sub.url), "toast.copiedLinks")]);
+      if (!sub.chain) items.push([t("ctx.copyAll"), () => copyLinks(sub.id, "")]);
+      if (!sub.manual && !sub.chain) items.push([t("subs.rename"), rename]);
+      items.push([removeLabel, remove, true]);
+      ctxMenu(ev, items);
+    };
     block.append(head);
+    const message = sub.info?.message;
+    if (message && hiddenMessages[sub.id] !== message) block.append(messageBox(sub.id, message, sub.info.links || []));
 
     if (open) {
       const body = el("div", "sub-body");
       const tools = el("div", "sub-tools");
       if (sub.url) {
         const r = el("button", "link", t("subs.refresh"));
-        r.onclick = () => act(() => api("RefreshSubscription", sub.id), "toast.subRefreshed");
+        r.onclick = refresh;
         tools.append(r);
+      }
+      if (sub.info?.support) {
+        const s = el("button", "link", t("subs.support"));
+        s.title = sub.info.support;
+        s.onclick = support;
+        tools.append(s);
       }
       if (!sub.manual && !sub.chain) {
         const ren = el("button", "link", t("subs.rename"));
-        ren.onclick = () => startRename(name, sub);
+        ren.onclick = rename;
         tools.append(ren);
       }
-      const del = el("button", "link danger", t(sub.manual || sub.chain ? "subs.deleteAll" : "subs.delete"));
-      del.onclick = () => confirmClick(del, () => act(() => api("DeleteSubscription", sub.id), "toast.subDeleted"));
+      const del = el("button", "link danger", removeLabel);
+      del.onclick = () => confirmClick(del, remove);
       tools.append(del);
 
       const list = el("ul", "nodes");
@@ -333,7 +410,7 @@ function renderNodes(st) {
       sub.nodes.forEach((n, i) => {
         const chosen = sub.selected && n.tag === st.selected;
         const picked = auto && n.tag === st.auto_now;
-        const li = el("li", "node" + (chosen ? " selected" : "") + (picked ? " auto-pick" : "") + (n.broken ? " broken" : "") + (sub.chain ? " chain-node" : ""));
+        const li = el("li", "node" + (chosen ? " selected" : "") + (picked ? " auto-pick" : "") + (n.broken || n.refused ? " broken" : "") + (sub.chain ? " chain-node" : ""));
         li.tabIndex = 0;
         li.dataset.id = n.tag;
         const name = el("span", "name", n.tag);
@@ -348,6 +425,10 @@ function renderNodes(st) {
         } else if (n.country) name.prepend(flag(n.country));
         let type = n.broken ? t("chains.broken") : picked ? `${n.type} · ${t("auto.short")}` : n.type;
         if (sub.chain && n.hops && !n.broken) type = `${n.hops.length} ${t("chains.servers")} · ${type}`;
+        if (n.refused) {
+          type = `${n.type} · ${t("servers.refused")}`;
+          li.title = n.refused;
+        }
         li.append(name, el("span", "type", type));
         const d = el("span", "delay", "—");
         if (n.delay > 0) {
@@ -463,12 +544,14 @@ function autoRow(sub, chosen, st) {
 }
 
 // flag of the country a server exits in (from the ping test); the code
-// if there's no picture for it
+// if there's no picture for it. T1 is Cloudflare's code for the Tor
+// network: a plain "Tor", as their logo needs their permission.
 function flag(code) {
   const img = el("img", "flag");
   img.src = `flags/${code}.svg`;
   img.alt = code;
-  try {
+  if (code === "T1") img.alt = img.title = "Tor";
+  else try {
     img.title = new Intl.DisplayNames([document.documentElement.lang || "en"], { type: "region" }).of(code);
   } catch {
     img.title = code;
@@ -749,6 +832,9 @@ function renderSettings(st) {
   $("logs-file").checked = set.log_file;
   $("s-tz-note").textContent = set.tz_err || (set.tz_now ? `${t("set.tzNow")}: ${set.tz_now}` : t("set.tzHint"));
   $("s-tz-note").classList.toggle("bad", !!set.tz_err);
+  $("s-region").checked = set.region_sync;
+  $("s-region-note").textContent = set.region_err || (set.region_now ? `${t("set.tzNow")}: ${set.region_now}` : t("set.regionHint"));
+  $("s-region-note").classList.toggle("bad", !!set.region_err);
   $("s-sub-auto").checked = set.sub_auto_update;
   // the interval in the biggest unit it divides into
   if (document.activeElement !== $("s-sub-n")) {
@@ -759,6 +845,11 @@ function renderSettings(st) {
   }
   $("s-sub-hours-row").hidden = !set.sub_auto_update;
   $("s-sub-tunnel").checked = !set.sub_direct;
+  $("s-device").checked = set.send_device;
+  $("s-device-box").hidden = !set.send_device;
+  $("s-own-device").checked = set.own_device;
+  $("s-device-model").placeholder = set.device_name;
+  if (document.activeElement !== $("s-device-model")) $("s-device-model").value = set.device_model;
   $("s-sub-ua").placeholder = set.sub_default_ua;
   if (document.activeElement !== $("s-sub-ua")) $("s-sub-ua").value = set.sub_user_agent;
   for (const b of $("lang").children) b.classList.toggle("on", b.dataset.v === st.language);
@@ -866,10 +957,26 @@ async function saveSubSettings(ok = "toast.subSettings") {
   if (!r) render(await api("Status"));
   return r;
 }
+// the switch keeps the saved name: one being typed may not be valid
+async function saveDevice(model) {
+  if (!(await act(() => api("SetDevice", $("s-device").checked, model), "toast.subSettings"))) render(await api("Status"));
+}
+$("s-device").onchange = () => saveDevice(status.settings.device_model);
+$("s-own-device").onchange = async (ev) => {
+  if (!(await act(() => api("SetOwnDevice", ev.target.checked), "toast.subSettings"))) render(await api("Status"));
+};
+$("s-device-save").onclick = () => saveDevice($("s-device-model").value);
+$("s-device-model").onkeydown = (ev) => ev.key === "Enter" && saveDevice(ev.target.value);
+for (const [id, twoWords] of [["s-device-words", true], ["s-device-number", false]]) {
+  $(id).onclick = () => act(() => api("NewDeviceName", twoWords), "toast.subSettings");
+}
 $("s-sub-auto").onchange = () => saveSubSettings();
 $("s-sub-n").onchange = () => saveSubSettings();
 $("s-sub-unit").onchange = () => saveSubSettings();
 $("s-sub-tunnel").onchange = () => saveSubSettings();
+$("s-region").onchange = async (ev) => {
+  if (!(await act(() => api("SetRegionSync", ev.target.checked)))) render(await api("Status"));
+};
 $("s-tz").onchange = async (ev) => {
   if (!(await act(() => api("SetTimeZoneSync", ev.target.checked)))) render(await api("Status"));
 };
@@ -1353,7 +1460,7 @@ $("logs-file").onchange = async (ev) => {
 
 // ---------- start ----------
 
-Events.On("status", (ev) => render(ev.data));
+Events.On("status", (ev) => { render(ev.data); showNotice(); });
 
 // the import form opens with "+ Add" (and is open while there is nothing yet)
 function showImport(open) {
@@ -1380,4 +1487,4 @@ Events.On("file-import", (ev) => {
 });
 applyStatic();
 resetTraffic();
-api("Status").then(render).catch((e) => toast(errText(e), true));
+api("Status").then(render).then(showNotice).catch((e) => toast(errText(e), true));

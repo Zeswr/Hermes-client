@@ -302,6 +302,25 @@
             <span><span data-i18n="set.subTunnel"></span><br><span class="muted small" data-i18n="set.subTunnelHint"></span></span>
             <input type="checkbox" class="switch" id="s-sub-tunnel">
           </label>
+          <label class="kv switch-row">
+            <span><span data-i18n="set.device"></span><br><span class="muted small" data-i18n="set.deviceHint"></span></span>
+            <input type="checkbox" class="switch" id="s-device">
+          </label>
+          <div id="s-device-box">
+            <p class="muted small" data-i18n="set.deviceName"></p>
+            <div class="copy-row">
+              <input id="s-device-model" class="mono" maxlength="64" spellcheck="false">
+              <button class="btn" id="s-device-save" data-i18n="set.save"></button>
+            </div>
+            <div class="sub-tools">
+              <button class="link" id="s-device-words" data-i18n="set.twoWords" title="Amber Fox"></button>
+              <button class="link" id="s-device-number" data-i18n="set.wordNumber" title="river-54"></button>
+            </div>
+            <label class="kv switch-row">
+              <span><span data-i18n="set.ownDevice"></span><br><span class="muted small" data-i18n="set.ownDeviceHint"></span></span>
+              <input type="checkbox" class="switch" id="s-own-device">
+            </label>
+          </div>
         </div>
         <details class="section card adv">
           <summary class="label" data-i18n="set.advanced"></summary>
@@ -347,6 +366,10 @@
           <label class="kv switch-row">
             <span><span data-i18n="set.tz"></span><br><span class="muted small" id="s-tz-note"></span></span>
             <input type="checkbox" class="switch" id="s-tz">
+          </label>
+          <label class="kv switch-row">
+            <span><span data-i18n="set.region"></span><br><span class="muted small" id="s-region-note"></span></span>
+            <input type="checkbox" class="switch" id="s-region">
           </label>
           <div class="kv">
             <span><span data-i18n="set.mtu"></span><br><span class="muted small" data-i18n="set.mtuHint"></span></span>

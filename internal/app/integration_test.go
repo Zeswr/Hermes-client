@@ -80,8 +80,8 @@ func TestConnectFlowWithoutTUN(t *testing.T) {
 	if st := s.Status(); st.State != core.StateRunning {
 		t.Fatalf("after settings: %s %+v", st.State, st.Error)
 	}
-	if g, _ := s.clash.Group(t.Context(), "proxy-out"); g.Now != "Netherlands VLESS" {
-		t.Fatalf("selection lost on restart: %s", g.Now)
+	if g, err := s.clash.Group(t.Context(), "proxy-out"); err != nil || g.Now != "Netherlands VLESS" {
+		t.Fatalf("selection lost on restart: %+v, %v", g, err)
 	}
 
 	if _, err := s.Connections(); err != nil {
@@ -226,6 +226,26 @@ func TestNoRestartForOtherServers(t *testing.T) {
 	g, err = s.clash.Group(t.Context(), "proxy-out")
 	if err != nil || g.Now != autoTag(manualID) {
 		t.Fatalf("auto: selector %+v %v", g, err)
+	}
+	// ping measures servers added since the start without a restart
+	if _, err := s.ImportSubscription(fixtureLinks(t, "hy2_hopping")); err != nil {
+		t.Fatal(err)
+	}
+	// Auto's group must hold the new one too, so that restarted already;
+	// with a server picked it waits for the ping
+	if err := s.SelectNode(manualID, "Germany"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ImportSubscription("hy2://pw@192.0.2.9:443#Later"); err != nil {
+		t.Fatal(err)
+	}
+	pid = s.mgr.PID()
+	res, err := s.PingNodes()
+	if _, ok := res[nodeKey(manualID, "Later")]; err != nil || !ok || s.mgr.PID() != pid || s.Status().Selected != "Germany" {
+		t.Fatalf("ping left a new server out or restarted the core: %v %v, pid %d→%d", res, err, pid, s.mgr.PID())
+	}
+	if err := s.SelectNode(manualID, AutoNode); err != nil {
+		t.Fatal(err)
 	}
 	pid = s.mgr.PID()
 	// picking a server and back: all in the running core, no restart
